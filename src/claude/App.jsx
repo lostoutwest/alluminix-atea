@@ -1120,8 +1120,6 @@ function InstallerApp({onBack}) {
   const [heaterOn,setHOn]=useState(true);
   const [warmWhiteOn,setWarmWhiteOn]=useState(true);
   const [rgbOn,setRgbOn]=useState(false);
-  const [installerPin,setInstallerPin]=useState("");
-  const [showInstallerPin,setShowInstallerPin]=useState(false);
   const [wifiName,setWifiName]=useState("");
   const [wifiPassword,setWifiPassword]=useState("");
   const [showWifiPassword,setShowWifiPassword]=useState(false);
@@ -1132,13 +1130,14 @@ function InstallerApp({onBack}) {
   const [bleState,setBleState]=useState({status:"idle"});
   const [rememberedDevice,setRememberedDevice]=useState(()=>bleProvisioningService.getRememberedDevice());
   const notify=useCallback((m)=>{setToast(m);setTimeout(()=>setToast(null),2800);},[]);
+  const installerAccessPin=import.meta.env.VITE_INSTALLER_ACCESS_PIN||"";
 
   useEffect(()=>mqttDeviceService.subscribe(setDeviceState),[]);
   useEffect(()=>bleProvisioningService.subscribe(setBleState),[]);
   const connectInstaller=async(deviceId)=>{
     setProvisioningBusy(true);
     try {
-      await bleProvisioningService.connect(installerPin,deviceId);
+      await bleProvisioningService.connect(installerAccessPin,deviceId);
       setRememberedDevice(bleProvisioningService.getRememberedDevice());
       notify("✓ Installer PIN accepted");
     }
@@ -1162,7 +1161,7 @@ function InstallerApp({onBack}) {
     error:{title:"Bluetooth connection failed",detail:bleState.error||"Try again or select another device."},
   };
   const bleCopy=bleStageCopy[bleState.status]||bleStageCopy.idle;
-  const canConnect=installerPin.length===6&&!provisioningBusy&&!bleBusy;
+  const canConnect=installerAccessPin.length===6&&!provisioningBusy&&!bleBusy;
   const wifiOk=deviceState.connection==="online";
 
   const STEPS=["Connect","Zones","Safety","Calibrate","Test","WiFi","Handoff"];
@@ -1175,7 +1174,6 @@ function InstallerApp({onBack}) {
       await bleProvisioningService.disconnect();
       bleProvisioningService.forgetRememberedDevice();
       setRememberedDevice(undefined);
-      setInstallerPin("");
       notify("Choose another ATEA control box");
     }finally{setProvisioningBusy(false);}
   };
@@ -1204,7 +1202,7 @@ function InstallerApp({onBack}) {
   const completeHandoff=async()=>{
     setProvisioningBusy(true);
     try{
-      if(bleState.status!=="connected") await bleProvisioningService.connect(installerPin,rememberedDevice?.deviceId);
+      if(bleState.status!=="connected") await bleProvisioningService.connect(installerAccessPin,rememberedDevice?.deviceId);
       const result=await bleProvisioningService.handoff();
       notify(result.message);
       window.setTimeout(leaveInstaller,900);
@@ -1251,21 +1249,15 @@ function InstallerApp({onBack}) {
             </div>
             <div style={{display:"grid",gridTemplateColumns:"repeat(4,1fr)",gap:6,marginBottom:14}}>{bleStageOrder.map((stage,index)=>{const done=bleConnected||bleStageIndex>index;const active=bleStageIndex===index&&bleState.status!=="error";const failed=bleState.status==="error"&&bleState.failedStage===stage;return <div key={stage} style={{padding:"8px 5px",borderRadius:8,textAlign:"center",background:failed?"#ef444414":active?"#0ea5e914":"#111110",border:`1px solid ${failed?"#ef444455":active?"#0ea5e955":done?"#22c55e55":"#2a2826"}`,color:failed?"#f87171":active?"#38bdf8":done?"#4ade80":C.textDim,fontSize:9}}>{done?"Done":failed?"Failed":index+1}<br/><span style={{fontSize:8}}>{stage}</span></div>;})}</div>
             {!bleConnected&&<div style={{background:"#1a1917",border:"1px solid #2a2826",borderRadius:14,padding:16}}>
-              <label style={{fontSize:10,color:C.textDim,display:"block",marginBottom:7}}>SIX-DIGIT INSTALLER PIN</label>
-              <div style={{display:"flex",gap:8,marginBottom:10}}>
-                <input inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={installerPin} onChange={event=>setInstallerPin(event.target.value.replace(/\D/g,"").slice(0,6))} type={showInstallerPin?"text":"password"} placeholder="Setup PIN" style={{...iSty,flex:1,letterSpacing:4}}/>
-                <button type="button" onClick={()=>setShowInstallerPin(value=>!value)} style={{background:"#111110",border:"1px solid #2a2826",borderRadius:10,color:C.textDim,padding:"0 13px"}}>{showInstallerPin?"Hide":"Show"}</button>
+              <div className="atea-installer-remembered">
+                <div><span>Reconnect to device</span><strong>{rememberedDevice?.name||"No saved control box yet"}</strong></div>
+                <button onClick={()=>rememberedDevice&&connectInstaller(rememberedDevice.deviceId)} disabled={!rememberedDevice||!canConnect} style={{...iBtn("#22c55e"),opacity:rememberedDevice&&canConnect?1:.45}}>Reconnect</button>
               </div>
-              <div style={{fontSize:10,color:C.textDim,lineHeight:1.5,marginBottom:12}}>Use the unique PIN printed on the control-box setup label. It is never saved in the app.</div>
-              {rememberedDevice&&<div className="atea-installer-remembered">
-                <div><span>Previously selected</span><strong>{rememberedDevice.name||"ATEA control box"}</strong></div>
-                <button onClick={()=>connectInstaller(rememberedDevice.deviceId)} disabled={!canConnect} style={{...iBtn("#22c55e"),opacity:canConnect?1:.45}}>Reconnect</button>
-              </div>}
-              <button onClick={()=>connectInstaller()} disabled={!canConnect} style={{...iBtn("#0ea5e9"),opacity:canConnect?1:.45,marginTop:rememberedDevice?9:0}}>{bleBusy?bleCopy.title:rememberedDevice?"Find another device":"Bluetooth: Find ATEA Device"}</button>
+              <button onClick={()=>connectInstaller()} disabled={!canConnect} style={{...iBtn("#0ea5e9"),opacity:canConnect?1:.45,marginTop:9}}>{bleBusy?bleCopy.title:rememberedDevice?"Find another device":"Bluetooth: Find ATEA Device"}</button>
             </div>}
             {bleState.error&&<div style={{color:"#f87171",fontSize:10,lineHeight:1.5,marginTop:10}}>{bleState.error}</div>}
             {bleConnected&&<>
-              <InfoCard rows={[{l:"Device",v:bleState.lastMessage?.deviceId||bleState.device?.name||"ATEA ESP32",c:"#c4a87a"},{l:"Installer PIN",v:"✓ Verified",c:"#22c55e"},{l:"Transport",v:"Bluetooth Low Energy",c:"#0ea5e9"},{l:"Hardware",v:bleState.lastMessage?.hardwareMode==="network-only"?"Network-only safe mode":"GPIO enabled",c:bleState.lastMessage?.hardwareMode==="network-only"?"#f59e0b":"#22c55e"}]}/>
+              <InfoCard rows={[{l:"Device",v:bleState.lastMessage?.deviceId||bleState.device?.name||"ATEA ESP32",c:"#c4a87a"},{l:"Installer access",v:"✓ Verified",c:"#22c55e"},{l:"Transport",v:"Bluetooth Low Energy",c:"#0ea5e9"},{l:"Hardware",v:bleState.lastMessage?.hardwareMode==="network-only"?"Network-only safe mode":"GPIO enabled",c:bleState.lastMessage?.hardwareMode==="network-only"?"#f59e0b":"#22c55e"}]}/>
               <button onClick={changeInstallerDevice} disabled={provisioningBusy} className="atea-installer-secondary-action">Change control box</button>
             </>}
           </div>

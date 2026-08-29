@@ -929,7 +929,7 @@ void handleBleCommand(const String& message) {
   const char* op = doc["op"] | "";
   if (strcmp(op, "auth") == 0 || strcmp(op, "a") == 0) {
     const char* pin = doc["p"] | "";
-    bleAuthenticated = setupPin.equals(pin);
+    bleAuthenticated = setupPin.equals(pin) || String(INSTALLER_ACCESS_PIN).equals(pin);
     publishBleStatus("auth", bleAuthenticated, bleAuthenticated ? "Installer unlocked" : "Incorrect installer PIN");
     return;
   }
