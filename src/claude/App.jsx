@@ -147,8 +147,11 @@ function LoginScreen({onLogin, onInstaller}) {
   const [pass,setPass] = useState("");
   const [remember,setRemember] = useState(true);
   const [showPass,setShowPass] = useState(false);
+  const [showInstallerGate,setShowInstallerGate] = useState(false);
+  const [installerAccessPin,setInstallerAccessPin] = useState("");
   const [loading,setLoading]= useState(false);
   const [err,setErr] = useState("");
+  const installerAccessPinRequired=import.meta.env.VITE_INSTALLER_ACCESS_PIN;
 
   const DEMO_ACCOUNTS = [
     {email:"sarah@home.com",    pass:"demo", tenant:"skyshade", name:"Sarah"},
@@ -185,6 +188,24 @@ function LoginScreen({onLogin, onInstaller}) {
     setLoading(true);
     setTimeout(()=>onLogin("demo", "Guest"),600);
   };
+  const continueAsGuest=()=>{
+    setErr("");
+    setLoading(true);
+    setTimeout(()=>onLogin("demo", "Guest"),250);
+  };
+  const unlockInstaller=(pin=installerAccessPin)=>{
+    if(!installerAccessPinRequired){setErr("Installer access PIN is not configured for this build.");return;}
+    if(pin!==installerAccessPinRequired){setErr("Incorrect installer access PIN.");setInstallerAccessPin("");return;}
+    setErr("");
+    setInstallerAccessPin("");
+    onInstaller();
+  };
+  const enterInstallerDigit=(digit)=>{
+    const next=`${installerAccessPin}${digit}`.slice(0,6);
+    setInstallerAccessPin(next);
+    setErr("");
+    if(next.length===6) window.setTimeout(()=>unlockInstaller(next),0);
+  };
 
   return (
     <div className="atea-login">
@@ -193,6 +214,16 @@ function LoginScreen({onLogin, onInstaller}) {
         <source src="/brand/atea-louver-splash.mp4" type="video/mp4" />
       </video>
       <main className="atea-login__content">
+        {showInstallerGate?<section aria-label="Installer access" style={{width:"100%",maxWidth:320,margin:"0 auto",padding:"24px 0",textAlign:"center"}}>
+          <div aria-label="Six digit PIN entry" style={{display:"flex",justifyContent:"center",gap:13,marginBottom:28}}>{Array.from({length:6},(_,index)=><span key={index} style={{width:15,height:15,borderRadius:"50%",background:index<installerAccessPin.length?"#c4a87a":"transparent",border:"1px solid #c4a87a",boxShadow:index<installerAccessPin.length?"0 0 12px rgba(196,168,122,0.55)":"none"}}/>)}</div>
+          {err&&<p className="atea-login__message" role="alert">{err}</p>}
+          <div style={{display:"grid",gridTemplateColumns:"repeat(3,1fr)",gap:10}}>{[1,2,3,4,5,6,7,8,9,"clear",0,"back"].map(key=>{
+            const label=key==="clear"?"Clear PIN":key==="back"?"Delete PIN digit":String(key);
+            const action=key==="clear"?()=>setInstallerAccessPin(""):key==="back"?()=>setInstallerAccessPin(value=>value.slice(0,-1)):()=>enterInstallerDigit(key);
+            return <button key={key} aria-label={label} onClick={action} style={{height:58,borderRadius:10,border:"1px solid rgba(196,168,122,0.28)",background:"rgba(7,7,6,0.78)",color:"#f0ece4",fontSize:key==="clear"||key==="back"?12:20,cursor:"pointer"}} type="button">{key==="clear"?"Clear":key==="back"?"Back":key}</button>;
+          })}</div>
+          <button aria-label="Return to sign in" onClick={()=>{setInstallerAccessPin("");setShowInstallerGate(false);setErr("");}} style={{marginTop:20,background:"transparent",border:0,color:"#a09890",fontSize:12,cursor:"pointer"}} type="button">Cancel</button>
+        </section>:<>
         <header className="atea-login__brand">
           <Logo size={44} variant="wordmark" />
           <span className="atea-login__brand-rule" />
@@ -264,8 +295,10 @@ function LoginScreen({onLogin, onInstaller}) {
           <button className="atea-login__create" onClick={()=>setErr("Account registration is coming soon.")} type="button">
             Create an account
           </button>
-          <button className="atea-login__installer" onClick={onInstaller} type="button">Installer mode</button>
+          <button className="atea-login__create" disabled={loading} onClick={continueAsGuest} type="button">Continue as guest</button>
+          <button className="atea-login__installer" onClick={()=>{setErr("");setShowInstallerGate(true);}} type="button">Installer mode</button>
         </form>
+        </>}
       </main>
     </div>
   );
