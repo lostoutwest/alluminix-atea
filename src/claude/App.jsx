@@ -1144,10 +1144,6 @@ function InstallerApp({onBack}) {
     catch(error){ notify(error instanceof Error?error.message:"Bluetooth connection failed"); }
     finally { setProvisioningBusy(false); }
   };
-  const startInstallerScan=async()=>{
-    try{await bleProvisioningService.scanForDevices();}
-    catch(error){notify(error instanceof Error?error.message:"Bluetooth scan failed");}
-  };
   const sendInstallerCommand=(command)=>void mqttDeviceService.send(command).catch((error)=>notify(error.message));
   const bleStageOrder=["scanning","selected","connecting","authenticating"];
   const visibleBleStage=bleState.status==="error"?bleState.failedStage:bleState.status;
@@ -1257,8 +1253,7 @@ function InstallerApp({onBack}) {
                 <div><span>Reconnect to device</span><strong>{rememberedDevice?.name||"No saved control box yet"}</strong></div>
                 <button onClick={()=>rememberedDevice&&connectInstaller(rememberedDevice.deviceId)} disabled={!rememberedDevice||!canConnect} style={{...iBtn("#22c55e"),opacity:rememberedDevice&&canConnect?1:.45}}>Reconnect</button>
               </div>
-              <button onClick={startInstallerScan} disabled={provisioningBusy||bleBusy} style={{...iBtn("#0ea5e9"),opacity:!provisioningBusy&&!bleBusy?1:.45,marginTop:9}}>{bleState.status==="scanning"?"Scanning nearby devices...":rememberedDevice?"Find another device":"Bluetooth: Find ATEA Device"}</button>
-              {bleState.status==="scanning"&&<div style={{marginTop:10,display:"grid",gap:7}}>{bleState.nearbyDevices?.length?bleState.nearbyDevices.map(device=><button key={device.deviceId} onClick={()=>connectInstaller(device.deviceId)} disabled={provisioningBusy} style={{display:"flex",alignItems:"center",justifyContent:"space-between",width:"100%",padding:"12px",background:"#111110",border:"1px solid #0ea5e955",borderRadius:10,color:C.text,fontFamily:"inherit",textAlign:"left",cursor:"pointer"}}><span>{device.name||"ATEA control box"}</span><span style={{color:"#38bdf8",fontSize:11}}>Connect</span></button>):<div style={{fontSize:10,color:C.textDim,textAlign:"center",padding:"8px 0"}}>Searching for nearby ATEA control boxes...</div>}</div>}
+              <button onClick={()=>connectInstaller()} disabled={!canConnect} style={{...iBtn("#0ea5e9"),opacity:canConnect?1:.45,marginTop:9}}>{bleBusy?bleCopy.title:rememberedDevice?"Find another device":"Bluetooth: Find ATEA Device"}</button>
             </div>}
             {bleState.error&&<div style={{color:"#f87171",fontSize:10,lineHeight:1.5,marginTop:10}}>{bleState.error}</div>}
             {bleConnected&&<>
