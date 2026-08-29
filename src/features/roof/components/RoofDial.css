@@ -1,0 +1,144 @@
+.roof-dial {
+  aspect-ratio: 1;
+  cursor: grab;
+  margin: 0 auto;
+  max-width: 410px;
+  position: relative;
+  touch-action: none;
+  width: min(78vw, 410px);
+}
+
+.roof-dial:active {
+  cursor: grabbing;
+}
+
+.roof-dial__svg {
+  height: 100%;
+  left: 0;
+  position: absolute;
+  top: 0;
+  width: 100%;
+}
+
+.roof-dial__ring {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.12);
+  stroke-width: 20;
+}
+
+.roof-dial__inner {
+  fill: rgba(7, 20, 32, 0.82);
+  stroke: rgba(255, 255, 255, 0.07);
+  stroke-width: 2;
+}
+
+.roof-dial__needle {
+  stroke: #42d7ff;
+  stroke-linecap: round;
+  stroke-width: 8;
+  transform-origin: 120px 120px;
+}
+
+.roof-dial__needle-cap {
+  fill: #ffffff;
+  stroke: #42d7ff;
+  stroke-width: 4;
+}
+
+.roof-dial__content {
+  align-items: center;
+  color: #ffffff;
+  display: flex;
+  flex-direction: column;
+  inset: 42px;
+  justify-content: center;
+  pointer-events: none;
+  position: absolute;
+  text-align: center;
+}
+
+.roof-dial__value {
+  color: #5bacea;
+  font-size: clamp(56px, 12vw, 82px);
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: -0.04em;
+  text-shadow: 0 0 30px rgba(66, 215, 255, 0.28);
+}
+
+.roof-dial__louvres {
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 30px;
+  display: grid;
+  gap: 8px;
+  margin-top: 22px;
+  padding: 22px 24px;
+  position: relative;
+  width: min(220px, 100%);
+}
+
+.roof-dial__louvres::before,
+.roof-dial__louvres::after {
+  background: rgba(66, 215, 255, 0.24);
+  content: "";
+  height: 76%;
+  position: absolute;
+  top: 12%;
+  width: 2px;
+}
+
+.roof-dial__louvres::before {
+  left: 22px;
+}
+
+.roof-dial__louvres::after {
+  right: 22px;
+}
+
+.roof-dial__louvres span {
+  background: linear-gradient(
+    90deg,
+    rgba(66, 215, 255, 0.25),
+    rgba(255, 255, 255, 0.86)
+  );
+  border-radius: 999px;
+  display: block;
+  height: 8px;
+  transform-origin: center;
+}
+
+.roof-dial__label {
+  font-size: 17px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  margin-top: 16px;
+  text-transform: uppercase;
+}
+
+.roof-dial__content p {
+  color: #8aacbf;
+  font-size: 14px;
+  font-weight: 800;
+  margin-top: 10px;
+}
+
+.roof-dial--moving .roof-dial__needle {
+  filter: drop-shadow(0 0 18px rgba(66, 215, 255, 0.6));
+}
+
+@keyframes roof-handle-pulse {
+  50% {
+    filter: drop-shadow(0 0 20px rgba(66, 215, 255, 0.9));
+  }
+}
+
+@media (max-width: 520px) {
+  .roof-dial__content {
+    inset: 34px;
+  }
+
+  .roof-dial__louvres {
+    padding: 18px 22px;
+  }
+}

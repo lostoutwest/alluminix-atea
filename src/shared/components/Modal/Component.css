@@ -1,0 +1,20 @@
+.atea-modal {
+  align-items: center;
+  background: rgba(7, 20, 32, 0.72);
+  display: flex;
+  inset: 0;
+  justify-content: center;
+  padding: 20px;
+  position: fixed;
+}
+
+.atea-modal__panel {
+  background: #102436;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 20px;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.24);
+  color: #ffffff;
+  max-width: 480px;
+  padding: 24px;
+  width: min(100%, 480px);
+}

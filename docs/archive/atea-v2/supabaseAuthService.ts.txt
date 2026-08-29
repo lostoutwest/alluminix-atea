@@ -1,0 +1,101 @@
+import { App } from "@capacitor/app";
+import { Browser } from "@capacitor/browser";
+import { Capacitor } from "@capacitor/core";
+import { createClient } from "@supabase/supabase-js";
+
+const supabaseUrl = import.meta.env.VITE_SUPABASE_URL?.trim();
+const supabaseKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY?.trim();
+
+export const isSupabaseConfigured = Boolean(supabaseUrl && supabaseKey);
+
+const supabase = isSupabaseConfigured
+  ? createClient(supabaseUrl!, supabaseKey!, {
+      auth: {
+        flowType: "pkce",
+        persistSession: true,
+        autoRefreshToken: true,
+        detectSessionInUrl: !Capacitor.isNativePlatform(),
+      },
+    })
+  : null;
+
+const requireClient = () => {
+  if (!supabase) {
+    throw new Error("Homeowner accounts are not connected yet. Add the Supabase URL and publishable key.");
+  }
+  return supabase;
+};
+
+export async function signInWithEmail(email: string, password: string) {
+  const client = requireClient();
+  const { data, error } = await client.auth.signInWithPassword({ email, password });
+  if (error) throw error;
+  return data.user;
+}
+
+export async function createHomeownerAccount(email: string, password: string) {
+  const client = requireClient();
+  const { data, error } = await client.auth.signUp({ email, password });
+  if (error) throw error;
+  return data;
+}
+
+export async function signInAsGuest() {
+  const client = requireClient();
+  const { data, error } = await client.auth.signInAnonymously();
+  if (error) throw error;
+  return data.user;
+}
+
+export async function sendPasswordReset(email: string) {
+  const client = requireClient();
+  const { error } = await client.auth.resetPasswordForEmail(email, {
+    redirectTo: Capacitor.isNativePlatform()
+      ? "com.mgboo.atea://auth/reset"
+      : `${window.location.origin}/auth/reset`,
+  });
+  if (error) throw error;
+}
+
+export async function signInWithGoogle() {
+  const client = requireClient();
+  const native = Capacitor.isNativePlatform();
+  const redirectTo = native
+    ? "com.mgboo.atea://auth/callback"
+    : `${window.location.origin}/auth/callback`;
+  const { data, error } = await client.auth.signInWithOAuth({
+    provider: "google",
+    options: { redirectTo, skipBrowserRedirect: native },
+  });
+  if (error) throw error;
+
+  if (!native) return null;
+  if (!data.url) throw new Error("Google did not return a sign-in URL.");
+
+  let removeAppUrlListener: (() => Promise<void>) | undefined;
+  const callback = new Promise<string>((resolve, reject) => {
+    const timeout = window.setTimeout(
+      () => reject(new Error("Google sign-in timed out.")),
+      120_000,
+    );
+    void App.addListener("appUrlOpen", ({ url }) => {
+      if (!url.startsWith(redirectTo)) return;
+      window.clearTimeout(timeout);
+      resolve(url);
+    }).then((handle) => { removeAppUrlListener = () => handle.remove(); }, reject);
+  });
+
+  await Browser.open({ url: data.url });
+  let callbackUrl: string;
+  try {
+    callbackUrl = await callback;
+  } finally {
+    await Browser.close();
+    await removeAppUrlListener?.();
+  }
+  const code = new URL(callbackUrl).searchParams.get("code");
+  if (!code) throw new Error("Google returned without an authorization code.");
+  const { data: sessionData, error: exchangeError } = await client.auth.exchangeCodeForSession(code);
+  if (exchangeError) throw exchangeError;
+  return sessionData.user;
+}

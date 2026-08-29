@@ -1,0 +1,59 @@
+.roof-status {
+  display: grid;
+  gap: 14px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.roof-status__item {
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 18px;
+  padding: 14px;
+  min-height: 110px;
+}
+
+.roof-status__item svg {
+  color: #5bacea;
+  margin-bottom: 12px;
+}
+
+.roof-status__item span {
+  color: #8aacbf;
+  display: block;
+  font-size: 13px;
+  font-weight: 800;
+  margin-bottom: 7px;
+}
+
+.roof-status__item strong {
+  color: #5bcea0;
+  font-size: 18px;
+  line-height: 1.2;
+}
+
+.roof-status__item--warning svg,
+.roof-status__item--warning strong {
+  color: #f5b942;
+}
+
+.roof-status__item--danger svg,
+.roof-status__item--danger strong {
+  color: #f4845f;
+}
+
+.roof-status__item--muted svg,
+.roof-status__item--muted strong {
+  color: #6f7f8f;
+}
+
+@media (max-width: 760px) {
+  .roof-status {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 430px) {
+  .roof-status {
+    grid-template-columns: 1fr;
+  }
+}

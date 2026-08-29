@@ -1,0 +1,36 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+artifacts/
+outputs
+*.local
+.env
+.env.*
+!.env.example
+firmware/secrets.h
+firmware/include/secrets.h
+firmware/include/secrets.device.h
+firmware/.pio/
+android/.gradle/
+android/**/build/
+android/local.properties
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?

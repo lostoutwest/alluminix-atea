@@ -1,0 +1,29 @@
+.atea-status-chip {
+  border-radius: 999px;
+  display: inline-flex;
+  font:
+    600 12px/1 Inter,
+    system-ui,
+    sans-serif;
+  padding: 7px 10px;
+}
+
+.atea-status-chip--neutral {
+  background: rgba(167, 181, 195, 0.16);
+  color: #a7b5c3;
+}
+
+.atea-status-chip--success {
+  background: rgba(68, 215, 182, 0.18);
+  color: #44d7b6;
+}
+
+.atea-status-chip--warning {
+  background: rgba(247, 185, 85, 0.18);
+  color: #f7b955;
+}
+
+.atea-status-chip--danger {
+  background: rgba(255, 107, 107, 0.18);
+  color: #ff6b6b;
+}

@@ -1,0 +1,6 @@
+.atea-animated-roof {
+  aspect-ratio: 16 / 9;
+  background: linear-gradient(135deg, #173047, #102436);
+  border-radius: 20px;
+  min-height: 180px;
+}

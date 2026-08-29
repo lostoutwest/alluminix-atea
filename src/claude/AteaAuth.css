@@ -1,0 +1,430 @@
+.atea-login {
+  align-items: stretch;
+  background: #090a0a;
+  color: #f5f2ed;
+  display: flex;
+  font-family: var(--font-ui);
+  height: 100dvh;
+  justify-content: center;
+  min-height: 100vh;
+  overflow-x: hidden;
+  overflow-y: auto;
+  position: relative;
+}
+
+.atea-login__backdrop {
+  background-image: url("/brand/atea-login-background.png");
+  background-position: center top;
+  background-repeat: no-repeat;
+  background-size: cover;
+  inset: 0;
+  margin-inline: auto;
+  max-width: 480px;
+  pointer-events: none;
+  position: fixed;
+}
+
+.atea-login__backdrop::after {
+  background: rgba(0, 0, 0, 0.18);
+  content: "";
+  inset: 0;
+  position: absolute;
+}
+
+.atea-login__video-preload {
+  height: 1px;
+  left: 0;
+  opacity: 0;
+  pointer-events: none;
+  position: fixed;
+  top: 0;
+  width: 1px;
+}
+
+.atea-login__content {
+  animation: atea-auth-enter 700ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-height: 100%;
+  padding: 24px 0;
+  position: relative;
+  width: min(calc(100% - 40px), 240px);
+  z-index: 1;
+}
+
+.atea-login__brand {
+  align-items: center;
+  display: flex;
+  flex-direction: column;
+  margin-bottom: 34px;
+  text-align: center;
+}
+
+.atea-login__brand img {
+  filter: drop-shadow(0 8px 24px rgba(0, 0, 0, 0.55));
+}
+
+.atea-login__brand-rule {
+  background: #b88a43;
+  box-shadow: 0 0 14px rgba(184, 138, 67, 0.24);
+  display: block;
+  height: 1px;
+  margin-top: 11px;
+  width: 27px;
+}
+
+.atea-login__brand p {
+  color: rgba(255, 255, 255, 0.76);
+  font-size: 10px;
+  font-weight: 400;
+  letter-spacing: 0.18em;
+  margin-top: 11px;
+  text-transform: uppercase;
+}
+
+.atea-login__form {
+  display: flex;
+  flex-direction: column;
+  margin-top: 0;
+}
+
+.atea-login__label {
+  color: rgba(255, 255, 255, 0.76);
+  font-size: 12px;
+  font-weight: 400;
+  margin: 0 0 5px;
+}
+
+.atea-login__label:not(:first-child) {
+  margin-top: 10px;
+}
+
+.atea-login__field {
+  align-items: center;
+  background: rgba(29, 30, 30, 0.76);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-radius: 7px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.025);
+  color: rgba(255, 255, 255, 0.68);
+  display: flex;
+  min-height: 36px;
+  padding: 0 10px;
+  transition: border-color 180ms ease, background-color 180ms ease, box-shadow 180ms ease;
+}
+
+.atea-login__field:focus-within {
+  background: rgba(34, 34, 33, 0.9);
+  border-color: rgba(190, 145, 73, 0.72);
+  box-shadow: 0 0 0 3px rgba(190, 145, 73, 0.1);
+}
+
+.atea-login__field input {
+  background: transparent;
+  border: 0;
+  color: #fff;
+  flex: 1;
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 400;
+  min-width: 0;
+  outline: 0;
+  padding: 0 8px;
+}
+
+.atea-login__field > svg {
+  height: 16px;
+  width: 16px;
+}
+
+.atea-login__field input::placeholder {
+  color: rgba(255, 255, 255, 0.42);
+}
+
+.atea-login__visibility {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  color: rgba(255, 255, 255, 0.58);
+  cursor: pointer;
+  display: inline-flex;
+  justify-content: center;
+  margin-right: -6px;
+  min-height: 36px;
+  min-width: 36px;
+  padding: 0;
+}
+
+.atea-login__options {
+  align-items: center;
+  display: flex;
+  font-size: 11px;
+  justify-content: space-between;
+  margin: 9px 0 12px;
+}
+
+.atea-login__remember {
+  align-items: center;
+  color: rgba(255, 255, 255, 0.72);
+  cursor: pointer;
+  display: inline-flex;
+  gap: 6px;
+}
+
+.atea-login__remember input {
+  accent-color: #a98247;
+  height: 14px;
+  margin: 0;
+  width: 14px;
+}
+
+.atea-login__options button,
+.atea-login__create,
+.atea-login__installer {
+  background: transparent;
+  border: 0;
+  color: #bd914e;
+  cursor: pointer;
+  font-size: 11px;
+  padding: 5px 0;
+}
+
+.atea-login__message {
+  color: #efaaa2;
+  font-size: 11px;
+  line-height: 1.4;
+  margin: -7px 0 8px;
+  text-align: center;
+}
+
+.atea-login__submit,
+.atea-login__google {
+  align-items: center;
+  border-radius: 6px;
+  cursor: pointer;
+  display: flex;
+  font-family: var(--font-ui);
+  font-size: 11px;
+  justify-content: center;
+  letter-spacing: 0.12em;
+  min-height: 36px;
+  text-transform: uppercase;
+  transition: filter 180ms ease, transform 180ms ease;
+  width: 100%;
+}
+
+.atea-login__submit {
+  background: linear-gradient(110deg, #a97f43, #c69a56 56%, #b28442);
+  border: 1px solid rgba(224, 184, 115, 0.28);
+  box-shadow: 0 10px 28px rgba(143, 102, 44, 0.2);
+  color: #fff;
+}
+
+.atea-login__submit:hover:not(:disabled),
+.atea-login__google:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.atea-login__submit:active:not(:disabled),
+.atea-login__google:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.atea-login__submit:disabled,
+.atea-login__google:disabled {
+  cursor: wait;
+  opacity: 0.62;
+}
+
+.atea-login__divider {
+  align-items: center;
+  color: rgba(255, 255, 255, 0.62);
+  display: flex;
+  font-size: 10px;
+  gap: 8px;
+  margin: 10px 0;
+  text-transform: uppercase;
+}
+
+.atea-login__divider::before,
+.atea-login__divider::after {
+  background: rgba(255, 255, 255, 0.14);
+  content: "";
+  flex: 1;
+  height: 1px;
+}
+
+.atea-login__google {
+  background: rgba(14, 15, 15, 0.44);
+  border: 1px solid rgba(255, 255, 255, 0.34);
+  color: #fff;
+  gap: 7px;
+}
+
+.atea-login__google svg {
+  color: #d6a255;
+  height: 16px;
+  width: 16px;
+}
+
+.atea-login__create {
+  align-self: center;
+  margin-top: 7px;
+}
+
+.atea-login__installer {
+  align-self: center;
+  color: rgba(255, 255, 255, 0.42);
+  font-size: 10px;
+  margin-top: 1px;
+  text-transform: uppercase;
+}
+
+@keyframes atea-auth-enter {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@media (max-height: 760px) {
+  .atea-login__content { padding-block: 20px; }
+  .atea-login__brand { margin-bottom: 18px; }
+  .atea-login__brand-rule { margin-top: 8px; }
+  .atea-login__brand p { margin-top: 8px; }
+  .atea-login__label:not(:first-child) { margin-top: 8px; }
+  .atea-login__options { margin-bottom: 10px; }
+  .atea-login__divider { margin-block: 8px; }
+}
+
+@media (max-width: 360px) {
+  .atea-login__content { width: min(calc(100% - 32px), 232px); }
+  .atea-login__brand p { font-size: 10px; }
+  .atea-login__options { font-size: 10px; }
+  .atea-login__options button { font-size: 10px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .atea-login__content { animation: none; }
+  .atea-login__field,
+  .atea-login__submit,
+  .atea-login__google { transition: none; }
+}
+
+.atea-splash {
+  background: #090a0a url("/brand/atea-login-background.png") center / cover no-repeat;
+  height: 100dvh;
+  min-height: 100vh;
+  overflow: hidden;
+  position: relative;
+  width: 100%;
+}
+
+.atea-splash__video {
+  display: block;
+  height: 100%;
+  object-fit: contain;
+  object-position: center;
+  opacity: 0;
+  transition: opacity 420ms ease;
+  width: 100%;
+}
+
+.atea-splash__video.is-ready { opacity: 1; }
+.atea-splash__video.is-ending { opacity: 0; }
+
+.atea-installer-shell {
+  min-height: 100dvh !important;
+  overflow-x: hidden;
+  width: 100%;
+}
+
+.atea-installer-shell *,
+.atea-installer-shell *::before,
+.atea-installer-shell *::after {
+  min-width: 0;
+}
+
+.atea-installer-shell button,
+.atea-installer-heading,
+.atea-installer-info__row {
+  overflow-wrap: anywhere;
+}
+
+.atea-installer-info__row {
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.atea-installer-info__label { flex: 0 0 auto; }
+.atea-installer-info__value {
+  max-width: 64%;
+  text-align: right;
+}
+
+.atea-installer-remembered {
+  align-items: center;
+  background: rgba(34, 197, 94, 0.06);
+  border: 1px solid rgba(34, 197, 94, 0.2);
+  border-radius: 11px;
+  display: grid;
+  gap: 10px;
+  grid-template-columns: minmax(0, 1fr) minmax(96px, 0.8fr);
+  margin-bottom: 9px;
+  padding: 10px;
+}
+
+.atea-installer-remembered span,
+.atea-installer-remembered strong {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.atea-installer-remembered span {
+  color: #6a6460;
+  font-size: 9px;
+  margin-bottom: 3px;
+}
+
+.atea-installer-remembered strong {
+  color: #f0ece4;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.atea-installer-remembered button { margin: 0 !important; }
+
+.atea-installer-secondary-action {
+  background: transparent;
+  border: 1px solid #2a2826;
+  border-radius: 11px;
+  color: #a09890;
+  cursor: pointer;
+  font-family: var(--font-ui);
+  font-size: 11px;
+  margin-top: 10px;
+  padding: 10px 12px;
+  width: 100%;
+}
+
+.atea-toast {
+  max-width: calc(100vw - 32px);
+  text-align: center;
+  white-space: normal !important;
+}
+
+@media (max-width: 380px) {
+  .atea-installer-header { gap: 8px; padding-inline: 12px !important; }
+  .atea-installer-header__identity { gap: 8px !important; }
+  .atea-installer-header__identity > button { padding-inline: 9px !important; }
+  .atea-installer-badge { padding-inline: 8px !important; }
+  .atea-installer-badge span { display: none; }
+  .atea-installer-steps,
+  .atea-installer-content,
+  .atea-installer-nav { padding-inline: 14px !important; }
+  .atea-installer-info__value { max-width: 58%; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .atea-splash__video { transition-duration: 120ms; }
+}

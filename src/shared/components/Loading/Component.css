@@ -1,0 +1,20 @@
+.atea-loading {
+  align-items: center;
+  display: inline-flex;
+  justify-content: center;
+}
+
+.atea-loading span {
+  animation: atea-loading-spin 900ms linear infinite;
+  border: 3px solid rgba(255, 255, 255, 0.18);
+  border-radius: 50%;
+  border-top-color: #44d7b6;
+  height: 28px;
+  width: 28px;
+}
+
+@keyframes atea-loading-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}

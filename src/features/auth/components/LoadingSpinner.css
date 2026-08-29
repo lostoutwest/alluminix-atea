@@ -1,0 +1,20 @@
+.auth-loading-spinner {
+  display: grid;
+  place-items: center;
+}
+
+.auth-loading-spinner span {
+  animation: auth-spinner 900ms linear infinite;
+  border: 2px solid rgba(255, 255, 255, 0.18);
+  border-radius: 50%;
+  border-top-color: #5bacea;
+  display: block;
+  height: 26px;
+  width: 26px;
+}
+
+@keyframes auth-spinner {
+  to {
+    transform: rotate(360deg);
+  }
+}

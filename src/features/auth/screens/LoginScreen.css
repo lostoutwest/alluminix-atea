@@ -1,0 +1,135 @@
+.login-screen {
+  position: relative;
+  width: min(100%, 420px);
+  z-index: 1;
+}
+
+.login-screen__card {
+  padding: 30px;
+}
+
+.login-screen__brand {
+  align-items: center;
+  display: flex;
+  flex-direction: column;
+  text-align: center;
+}
+
+.login-screen__brand h1 {
+  font-size: 34px;
+  line-height: 1;
+  margin-top: 16px;
+}
+
+.login-screen__brand p {
+  color: #8aacbf;
+  font-size: 14px;
+  font-weight: 600;
+  margin-top: 8px;
+}
+
+.login-screen__form {
+  display: grid;
+  gap: 16px;
+  margin-top: 28px;
+}
+
+.login-screen__form label {
+  display: grid;
+  gap: 8px;
+}
+
+.login-screen__form span {
+  color: #8aacbf;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.login-screen__form input {
+  background: rgba(21, 35, 51, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 16px;
+  color: #ffffff;
+  font: inherit;
+  height: 52px;
+  outline: none;
+  padding: 0 15px;
+  transition:
+    border-color 180ms ease,
+    box-shadow 180ms ease;
+  width: 100%;
+}
+
+.login-screen__form input:focus {
+  border-color: rgba(91, 206, 250, 0.64);
+  box-shadow: 0 0 0 4px rgba(91, 206, 250, 0.12);
+}
+
+.login-screen__password {
+  align-items: center;
+  display: flex;
+  position: relative;
+}
+
+.login-screen__password svg {
+  color: #8aacbf;
+  pointer-events: none;
+  position: absolute;
+  right: 15px;
+}
+
+.login-screen__password input {
+  padding-right: 44px;
+}
+
+.login-screen__primary {
+  align-items: center;
+  display: flex;
+  gap: 10px;
+  justify-content: center;
+  margin-top: 4px;
+  transition:
+    opacity 180ms ease,
+    transform 180ms ease;
+}
+
+.login-screen__primary:hover:not(:disabled) {
+  transform: translateY(-1px);
+}
+
+.login-screen button:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.login-screen__divider {
+  background: rgba(255, 255, 255, 0.08);
+  height: 1px;
+  margin: 24px 0;
+  width: 100%;
+}
+
+.login-screen__actions {
+  display: grid;
+  gap: 10px;
+}
+
+.login-screen__actions button {
+  align-items: center;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 14px;
+  color: #ffffff;
+  cursor: pointer;
+  display: flex;
+  font-weight: 700;
+  gap: 10px;
+  height: 48px;
+  justify-content: center;
+}
+
+@media (max-width: 460px) {
+  .login-screen__card {
+    padding: 24px;
+  }
+}

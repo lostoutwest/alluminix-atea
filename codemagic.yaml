@@ -1,0 +1,140 @@
+workflows:
+  atea-ios-ad-hoc:
+    name: Atea iOS Ad Hoc Test IPA
+    max_build_duration: 120
+    instance_type: mac_mini_m2
+
+    environment:
+      # Create this group in Codemagic and add the VITE_* variables listed in
+      # .env.example. Mark broker credentials as Secret in the Codemagic UI.
+      groups:
+        - atea_mqtt
+      ios_signing:
+        distribution_type: ad_hoc
+        bundle_identifier: com.mgboo.atea
+      node: v22.14.0
+      xcode: latest
+      vars:
+        XCODE_PROJECT: ios/App/App.xcodeproj
+        XCODE_SCHEME: App
+
+    scripts:
+      - name: Validate app configuration
+        script: |
+          missing=0
+          for name in \
+            VITE_MQTT_URL \
+            VITE_MQTT_USERNAME \
+            VITE_MQTT_PASSWORD \
+            VITE_MQTT_TENANT_ID \
+            VITE_MQTT_USER_ID \
+            VITE_MQTT_DEVICE_ID
+          do
+            if [ -z "$(printenv "$name")" ]; then
+              echo "$name is not configured in Codemagic"
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+      - name: Install npm dependencies
+        script: npm ci
+
+      - name: Build web application
+        script: npm run build
+
+      - name: Synchronize Capacitor iOS project
+        script: npx cap sync ios
+
+      - name: Verify Xcode project and shared scheme
+        script: |
+          xcodebuild \
+            -list \
+            -project "$CM_BUILD_DIR/$XCODE_PROJECT"
+
+      - name: Apply iOS signing profiles
+        script: xcode-project use-profiles
+
+      - name: Build signed Ad Hoc IPA
+        script: |
+          cd "$CM_BUILD_DIR/ios/App"
+          xcode-project build-ipa \
+            --project "App.xcodeproj" \
+            --scheme "$XCODE_SCHEME" \
+            --archive-xcargs "CURRENT_PROJECT_VERSION=$BUILD_NUMBER"
+
+    artifacts:
+      - ios/App/build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
+      - $HOME/Library/Developer/Xcode/DerivedData/**/Build/**/*.app
+      - $HOME/Library/Developer/Xcode/DerivedData/**/Build/**/*.dSYM
+
+  atea-ios-app-store:
+    name: Atea iOS App Store IPA
+    max_build_duration: 120
+    instance_type: mac_mini_m2
+
+    environment:
+      # Create this group in Codemagic and add the VITE_* variables listed in
+      # .env.example. Mark broker credentials as Secret in the Codemagic UI.
+      groups:
+        - atea_mqtt
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: com.mgboo.atea
+      node: v22.14.0
+      xcode: latest
+      vars:
+        XCODE_PROJECT: ios/App/App.xcodeproj
+        XCODE_SCHEME: App
+
+    scripts:
+      - name: Validate app configuration
+        script: |
+          missing=0
+          for name in \
+            VITE_MQTT_URL \
+            VITE_MQTT_USERNAME \
+            VITE_MQTT_PASSWORD \
+            VITE_MQTT_TENANT_ID \
+            VITE_MQTT_USER_ID \
+            VITE_MQTT_DEVICE_ID
+          do
+            if [ -z "$(printenv "$name")" ]; then
+              echo "$name is not configured in Codemagic"
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+      - name: Install npm dependencies
+        script: npm ci
+
+      - name: Build web application
+        script: npm run build
+
+      - name: Synchronize Capacitor iOS project
+        script: npx cap sync ios
+
+      - name: Verify Xcode project and shared scheme
+        script: |
+          xcodebuild \
+            -list \
+            -project "$CM_BUILD_DIR/$XCODE_PROJECT"
+
+      - name: Apply iOS signing profiles
+        script: xcode-project use-profiles
+
+      - name: Build signed IPA
+        script: |
+          cd "$CM_BUILD_DIR/ios/App"
+          xcode-project build-ipa \
+            --project "App.xcodeproj" \
+            --scheme "$XCODE_SCHEME" \
+            --archive-xcargs "CURRENT_PROJECT_VERSION=$BUILD_NUMBER"
+
+    artifacts:
+      - ios/App/build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
+      - $HOME/Library/Developer/Xcode/DerivedData/**/Build/**/*.app
+      - $HOME/Library/Developer/Xcode/DerivedData/**/Build/**/*.dSYM

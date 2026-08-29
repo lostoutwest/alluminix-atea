@@ -1,0 +1,23 @@
+.roof-buttons {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.roof-buttons button {
+  align-items: center;
+  display: flex;
+  gap: 9px;
+  justify-content: center;
+}
+
+.roof-buttons button:disabled {
+  cursor: not-allowed;
+  opacity: 0.42;
+}
+
+@media (max-width: 560px) {
+  .roof-buttons {
+    grid-template-columns: 1fr;
+  }
+}

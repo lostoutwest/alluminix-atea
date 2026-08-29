@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-labelledby="title description">
+  <title id="title">Atea Automation</title>
+  <desc id="description">An architectural A formed by a roof line and horizontal louvres.</desc>
+  <defs>
+    <linearGradient id="background" x1="28" y1="18" x2="226" y2="238" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#222120"/>
+      <stop offset="1" stop-color="#0d0c0b"/>
+    </linearGradient>
+    <linearGradient id="bronze" x1="64" y1="46" x2="196" y2="202" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#ead6ae"/>
+      <stop offset="0.5" stop-color="#c4a87a"/>
+      <stop offset="1" stop-color="#8a6e50"/>
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" rx="58" fill="url(#background)"/>
+  <path d="M56 194 128 58l72 136" fill="none" stroke="url(#bronze)" stroke-linecap="round" stroke-linejoin="round" stroke-width="18"/>
+  <path d="M81 164h94M92 143h72M103 122h50" fill="none" stroke="#f0ece4" stroke-linecap="round" stroke-width="9"/>
+  <circle cx="128" cy="58" r="5" fill="#f0ece4"/>
+</svg>

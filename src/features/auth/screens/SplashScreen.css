@@ -1,0 +1,65 @@
+.splash-screen {
+  align-items: center;
+  display: flex;
+  flex-direction: column;
+  gap: 34px;
+  justify-content: center;
+  min-height: min(720px, 100vh);
+  position: relative;
+  width: min(100%, 420px);
+  z-index: 1;
+}
+
+.splash-screen__halo {
+  animation: splash-pulse 3.4s ease-in-out infinite;
+  background: radial-gradient(
+    circle,
+    rgba(91, 206, 250, 0.22),
+    transparent 68%
+  );
+  height: 340px;
+  position: absolute;
+  width: 340px;
+  z-index: -1;
+}
+
+.splash-screen__brand {
+  text-align: center;
+}
+
+.splash-screen__brand h1 {
+  font-size: 48px;
+  line-height: 1;
+}
+
+.splash-screen__brand p {
+  color: #8aacbf;
+  font-size: 15px;
+  font-weight: 600;
+  margin-top: 10px;
+}
+
+.splash-screen__loading {
+  align-items: center;
+  color: #8aacbf;
+  display: flex;
+  font-size: 14px;
+  font-weight: 600;
+  gap: 12px;
+}
+
+.splash-screen__progress {
+  background: linear-gradient(90deg, #5bacea, #5bcea0);
+  border-radius: 999px;
+  box-shadow: 0 0 28px rgba(91, 206, 250, 0.36);
+  height: 3px;
+  transform-origin: left;
+  width: min(280px, 72vw);
+}
+
+@keyframes splash-pulse {
+  50% {
+    opacity: 0.72;
+    transform: scale(1.08);
+  }
+}

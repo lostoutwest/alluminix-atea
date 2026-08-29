@@ -1,0 +1,259 @@
+.automation-screen {
+  background:
+    radial-gradient(
+      circle at 82% 8%,
+      rgba(91, 206, 250, 0.16),
+      transparent 30rem
+    ),
+    radial-gradient(
+      circle at 16% 74%,
+      rgba(244, 132, 95, 0.1),
+      transparent 26rem
+    ),
+    linear-gradient(180deg, #152333, #0f1c2a);
+  color: #ffffff;
+  min-height: 100vh;
+  overflow-x: hidden;
+  padding: 28px;
+}
+
+.automation-screen__header {
+  align-items: center;
+  display: grid;
+  gap: 18px;
+  grid-template-columns: auto 1fr;
+  margin: 0 auto 24px;
+  max-width: 1120px;
+}
+
+.automation-screen__back {
+  align-items: center;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 16px;
+  color: #ffffff;
+  cursor: pointer;
+  display: flex;
+  height: 48px;
+  justify-content: center;
+  width: 48px;
+}
+
+.automation-screen__header p {
+  color: #8aacbf;
+  font-size: 14px;
+  font-weight: 800;
+  margin-bottom: 8px;
+}
+
+.automation-screen__header h1 {
+  font-size: clamp(34px, 5vw, 56px);
+  line-height: 1;
+}
+
+.automation-screen__grid {
+  display: grid;
+  gap: 18px;
+  grid-template-columns: minmax(0, 1.2fr) minmax(320px, 0.8fr);
+  margin: 0 auto;
+  max-width: 1120px;
+}
+
+.automation-panel {
+  min-width: 0;
+}
+
+.automation-panel--wide {
+  grid-row: span 2;
+}
+
+.automation-panel__title {
+  align-items: center;
+  display: flex;
+  gap: 10px;
+  margin-bottom: 18px;
+}
+
+.automation-panel__title svg {
+  color: #5bacea;
+}
+
+.automation-panel__title h2 {
+  font-size: 22px;
+}
+
+.automation-rule-list,
+.automation-events,
+.automation-simulator {
+  display: grid;
+  gap: 12px;
+}
+
+.automation-rule {
+  align-items: center;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 20px;
+  display: grid;
+  gap: 14px;
+  grid-template-columns: auto 1fr auto;
+  padding: 16px;
+}
+
+.automation-rule svg {
+  color: #5bacea;
+}
+
+.automation-rule h3,
+.automation-scene h3 {
+  font-size: 18px;
+  margin-bottom: 5px;
+}
+
+.automation-rule p,
+.automation-scene p,
+.automation-scene span,
+.automation-simulator label {
+  color: #8aacbf;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.automation-rule button,
+.automation-simulator button {
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 999px;
+  cursor: pointer;
+  height: 34px;
+  padding: 4px;
+  width: 62px;
+}
+
+.automation-rule button span {
+  background: #6f7f8f;
+  border-radius: 50%;
+  display: block;
+  height: 24px;
+  transition: 180ms ease;
+  width: 24px;
+}
+
+.automation-rule button.is-enabled {
+  background: rgba(91, 206, 250, 0.2);
+  border-color: rgba(91, 206, 250, 0.3);
+}
+
+.automation-rule button.is-enabled span {
+  background: #5bacea;
+  box-shadow: 0 0 18px rgba(91, 206, 250, 0.6);
+  transform: translateX(27px);
+}
+
+.automation-scene-grid {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.automation-scene {
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 20px;
+  padding: 16px;
+  position: relative;
+}
+
+.automation-scene > button:first-child {
+  align-items: center;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 50%;
+  color: #8aacbf;
+  cursor: pointer;
+  display: flex;
+  height: 34px;
+  justify-content: center;
+  position: absolute;
+  right: 12px;
+  top: 12px;
+  width: 34px;
+}
+
+.automation-scene > button:first-child.is-favorite {
+  color: #f5b942;
+}
+
+.automation-scene span {
+  display: block;
+  margin: 8px 0 14px;
+}
+
+.automation-scene button:last-child {
+  height: 44px;
+}
+
+.automation-simulator label {
+  display: grid;
+  gap: 10px;
+}
+
+.automation-simulator button {
+  color: #ffffff;
+  font: inherit;
+  font-weight: 800;
+  height: 44px;
+  width: 100%;
+}
+
+.automation-simulator button.is-danger {
+  background: rgba(244, 132, 95, 0.2);
+  border-color: rgba(244, 132, 95, 0.32);
+  color: #f5a57e;
+}
+
+.automation-simulator input {
+  accent-color: #5bacea;
+}
+
+.automation-simulator strong {
+  color: #ffffff;
+}
+
+.automation-event {
+  background: rgba(255, 255, 255, 0.045);
+  border-left: 3px solid #5bacea;
+  border-radius: 14px;
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 700;
+  padding: 13px 14px;
+}
+
+.automation-event--success {
+  border-left-color: #5bcea0;
+}
+
+.automation-event--warning {
+  border-left-color: #f5b942;
+}
+
+.automation-event--danger {
+  border-left-color: #f4845f;
+}
+
+@media (max-width: 920px) {
+  .automation-screen__grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 560px) {
+  .automation-screen {
+    padding: 20px 14px;
+  }
+
+  .automation-scene-grid {
+    grid-template-columns: 1fr;
+  }
+}

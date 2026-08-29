@@ -1,0 +1,23 @@
+.roof-screen { background: radial-gradient(circle at 80% 0%, rgba(196,168,122,.12), transparent 30rem), linear-gradient(180deg,#111110,#0a0908); color:#f0ece4; min-height:100vh; overflow-x:hidden; padding:22px 18px 36px; }
+.roof-screen__header, .roof-screen__grid { margin-inline:auto; max-width:1080px; }
+.roof-screen__header { align-items:center; display:grid; gap:15px; grid-template-columns:auto 1fr auto; margin-bottom:20px; }
+.roof-screen__back { align-items:center; background:rgba(196,168,122,.08); border:1px solid rgba(196,168,122,.2); border-radius:15px; color:#ead4a9; cursor:pointer; display:flex; height:46px; justify-content:center; width:46px; }
+.roof-screen__header p { color:#c4a87a; font-size:12px; font-weight:500; letter-spacing:.14em; text-transform:uppercase; }
+.roof-screen__header h1 { color:#f0ece4; font-family:"Cormorant Garamond",Georgia,serif; font-size:clamp(30px,5vw,52px); font-weight:300; letter-spacing:.01em; line-height:1; margin-top:7px; }
+.roof-screen__grid { display:grid; gap:16px; grid-template-columns:minmax(0,1.2fr) minmax(280px,.8fr); }
+.roof-screen__controller, .roof-screen__status-card, .roof-screen__protocol-card { min-width:0; }
+.roof-screen__controller { background:linear-gradient(145deg,rgba(39,33,27,.95),rgba(20,17,14,.94)) !important; border-color:rgba(196,168,122,.2) !important; display:grid; gap:24px; }
+.roof-screen__controller-header { align-items:flex-start; display:flex; gap:16px; justify-content:space-between; }
+.roof-screen__controller-header span { color:#8a8178; display:block; font-size:12px; font-weight:500; margin-bottom:7px; text-transform:uppercase; }
+.roof-screen__controller-header strong { color:#c4a87a; font-family:"Cormorant Garamond",Georgia,serif; font-size:clamp(42px,6vw,62px); font-weight:300; letter-spacing:.02em; line-height:.9; }
+.roof-screen__safety { align-items:center; background:rgba(196,168,122,.1); border:1px solid rgba(196,168,122,.26); border-radius:999px; color:#e2cfaa; display:inline-flex; font-size:12px; font-weight:500; gap:8px; padding:10px 13px; white-space:nowrap; }
+.roof-screen__rail { display:grid; gap:16px; }
+.roof-screen__status-card, .roof-screen__protocol-card { background:rgba(26,25,23,.88) !important; border-color:rgba(196,168,122,.17) !important; }
+.roof-screen__status-card h2, .roof-screen__protocol-card h2 { color:#f0ece4; font-family:"Cormorant Garamond",Georgia,serif; font-size:23px; font-weight:400; margin-bottom:16px; }
+.roof-screen__protocol-card p { color:#8a8178; font-size:13px; font-weight:400; line-height:1.65; }
+.roof-screen__protocol-card strong { color:#f0ece4; }
+.roof-screen__protocol-card code { background:#0a0908; border:1px solid rgba(196,168,122,.15); border-radius:10px; color:#c4a87a; display:block; font-size:12px; margin-top:14px; overflow-x:auto; padding:12px; }
+.roof-screen__protocol-card code + code { color:#dbc9a8; margin-top:8px; }
+.roof-screen__footer { margin:18px auto 0; max-width:260px; }
+@media (max-width:920px) { .roof-screen__grid { grid-template-columns:1fr; } }
+@media (max-width:560px) { .roof-screen { padding:18px 14px 30px; } .roof-screen__header { gap:10px; } .roof-screen__controller-header { flex-direction:column; } .roof-screen__safety { border-radius:16px; white-space:normal; } }

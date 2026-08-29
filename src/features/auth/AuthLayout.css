@@ -1,0 +1,77 @@
+.auth-layout {
+  align-items: center;
+  background:
+    radial-gradient(
+      circle at top left,
+      rgba(91, 206, 250, 0.13),
+      transparent 34rem
+    ),
+    radial-gradient(
+      circle at bottom right,
+      rgba(244, 132, 95, 0.1),
+      transparent 30rem
+    ),
+    #152333;
+  color: #ffffff;
+  display: grid;
+  min-height: 100vh;
+  overflow: hidden;
+  padding: 24px;
+  place-items: center;
+  position: relative;
+}
+
+.auth-layout::before {
+  background-image:
+    linear-gradient(rgba(255, 255, 255, 0.03) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
+  background-size: 72px 72px;
+  content: "";
+  inset: 0;
+  mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    black 18%,
+    black 78%,
+    transparent
+  );
+  opacity: 0.45;
+  position: absolute;
+}
+
+.auth-layout__glow {
+  border-radius: 999px;
+  filter: blur(18px);
+  opacity: 0.58;
+  position: absolute;
+}
+
+.auth-layout__glow--primary {
+  animation: auth-float-primary 7s ease-in-out infinite;
+  background: rgba(91, 206, 250, 0.18);
+  height: 220px;
+  right: 14%;
+  top: 12%;
+  width: 220px;
+}
+
+.auth-layout__glow--secondary {
+  animation: auth-float-secondary 8s ease-in-out infinite;
+  background: rgba(56, 211, 159, 0.14);
+  bottom: 10%;
+  height: 260px;
+  left: 10%;
+  width: 260px;
+}
+
+@keyframes auth-float-primary {
+  50% {
+    transform: translate3d(18px, 24px, 0) scale(1.08);
+  }
+}
+
+@keyframes auth-float-secondary {
+  50% {
+    transform: translate3d(-20px, -18px, 0) scale(0.94);
+  }
+}

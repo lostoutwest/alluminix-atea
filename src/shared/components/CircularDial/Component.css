@@ -1,0 +1,28 @@
+.atea-circular-dial {
+  align-items: center;
+  aspect-ratio: 1;
+  background: #1b3045;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 50%;
+  color: #ffffff;
+  display: inline-flex;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 120px;
+}
+
+.atea-circular-dial__value {
+  font:
+    700 32px/1 Inter,
+    system-ui,
+    sans-serif;
+}
+
+.atea-circular-dial__label {
+  color: #8aacbf;
+  font:
+    600 12px/1.2 Inter,
+    system-ui,
+    sans-serif;
+  margin-top: 6px;
+}

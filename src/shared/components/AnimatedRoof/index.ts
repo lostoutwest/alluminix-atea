@@ -1,0 +1,1 @@
+export { AnimatedRoof } from "./Component";

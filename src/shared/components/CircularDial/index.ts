@@ -1,0 +1,1 @@
+export { CircularDial } from "./Component";

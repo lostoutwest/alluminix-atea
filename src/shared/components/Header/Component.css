@@ -1,0 +1,22 @@
+.atea-header {
+  align-items: center;
+  display: flex;
+  gap: 16px;
+  justify-content: space-between;
+  padding: 20px;
+}
+
+.atea-header h1 {
+  color: #ffffff;
+  font:
+    700 24px/1.1 Inter,
+    system-ui,
+    sans-serif;
+  margin: 0;
+}
+
+.atea-header__actions {
+  align-items: center;
+  display: flex;
+  gap: 8px;
+}
