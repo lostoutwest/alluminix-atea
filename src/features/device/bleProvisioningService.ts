@@ -117,11 +117,11 @@ class BleProvisioningService {
       }
     }, 15_000);
     const requestLEScan = BleClient.requestLEScan as unknown as (
-      options: { scanMode: ScanMode; allowDuplicates: boolean },
+      options: { scanMode: ScanMode; allowDuplicates: boolean; allowExtendedAdvertising: boolean },
       callback: (result: { device: BleDevice; localName?: string }) => void,
     ) => Promise<void>;
     try {
-      await requestLEScan({ scanMode: ScanMode.SCAN_MODE_LOW_LATENCY, allowDuplicates: false }, (result) => {
+      await requestLEScan({ scanMode: ScanMode.SCAN_MODE_LOW_LATENCY, allowDuplicates: false, allowExtendedAdvertising: true }, (result) => {
         const name = result.localName || result.device.name || "";
         if (!name.startsWith("ATEA-") || !result.device.deviceId) return;
         this.discoveredDevices.set(result.device.deviceId, { ...result.device, name });
