@@ -1,6 +1,7 @@
 import {
   BleClient,
   dataViewToText,
+  ScanMode,
   textToDataView,
   type BleDevice,
 } from "@capacitor-community/bluetooth-le";
@@ -120,7 +121,7 @@ class BleProvisioningService {
         device = rememberedDevices[0];
         if (!device) throw new Error("The saved ATEA control box is unavailable. Choose Find another device.");
       } else {
-        device = await BleClient.requestDevice();
+        device = await BleClient.requestDevice({ scanMode: ScanMode.SCAN_MODE_LOW_LATENCY });
         activeStage = "selected";
         this.patch({ status: "selected", device });
       }
