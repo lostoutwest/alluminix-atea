@@ -31,6 +31,7 @@ export type BleProvisioningMessage = {
 export type BleProvisioningState = {
   status: BleProvisioningStatus;
   device?: BleDevice;
+  nearbyDevices?: BleDevice[];
   lastMessage?: BleProvisioningMessage;
   error?: string;
   failedStage?: BleConnectionStage;
@@ -65,6 +66,7 @@ type StateListener = (state: BleProvisioningState) => void;
 class BleProvisioningService {
   private readonly rememberedDeviceKey = "atea.installer.ble-device";
   private initialized = false;
+  private discoveredDevices = new Map<string, BleDevice>();
   private state: BleProvisioningState = { status: "idle" };
   private listeners = new Set<StateListener>();
   private waiters = new Map<
@@ -97,6 +99,23 @@ class BleProvisioningService {
     }
   }
 
+  async scanForDevices() {
+    await this.initialize();
+    if (!(await BleClient.isEnabled())) await BleClient.requestEnable();
+
+    this.discoveredDevices.clear();
+    this.patch({ status: "scanning", nearbyDevices: [], error: undefined, failedStage: undefined });
+    const requestLEScan = BleClient.requestLEScan as unknown as (
+      options: Record<string, unknown>,
+      callback: (result: { device: BleDevice }) => void,
+    ) => Promise<void>;
+    await requestLEScan({ namePrefix: "ATEA-", allowExtendedAdvertising: true }, (result) => {
+      if (!result.device?.deviceId) return;
+      this.discoveredDevices.set(result.device.deviceId, result.device);
+      this.patch({ nearbyDevices: [...this.discoveredDevices.values()] });
+    });
+  }
+
   async connect(pin: string, rememberedDeviceId?: string) {
     if (!/^\d{6}$/.test(pin)) throw new Error("Enter the six-digit setup PIN from the control-box label.");
 
@@ -106,7 +125,9 @@ class BleProvisioningService {
     if (this.state.status === "connected" && this.state.device) return this.state.lastMessage;
 
     let device: BleDevice | undefined;
-    let activeStage: BleConnectionStage = rememberedDeviceId ? "connecting" : "scanning";
+    let activeStage: BleConnectionStage = rememberedDeviceId && this.discoveredDevices.has(rememberedDeviceId)
+      ? "selected"
+      : rememberedDeviceId ? "connecting" : "scanning";
     this.patch({
       status: activeStage,
       device: undefined,
@@ -116,8 +137,11 @@ class BleProvisioningService {
 
     try {
       if (rememberedDeviceId) {
-        const rememberedDevices = await BleClient.getDevices([rememberedDeviceId]);
-        device = rememberedDevices[0];
+        device = this.discoveredDevices.get(rememberedDeviceId);
+        if (!device) {
+          const rememberedDevices = await BleClient.getDevices([rememberedDeviceId]);
+          device = rememberedDevices[0];
+        }
         if (!device) throw new Error("The saved ATEA control box is unavailable. Choose Find another device.");
       } else {
         device = await BleClient.requestDevice({
@@ -131,6 +155,11 @@ class BleProvisioningService {
 
       activeStage = "connecting";
       this.patch({ status: "connecting", device });
+      try {
+        await BleClient.stopLEScan();
+      } catch {
+        // Scanning may not have been started for a remembered device.
+      }
       try {
         await BleClient.disconnect(device.deviceId);
       } catch {
