@@ -120,7 +120,7 @@ class BleProvisioningService {
         device = rememberedDevices[0];
         if (!device) throw new Error("The saved ATEA control box is unavailable. Choose Find another device.");
       } else {
-        device = await BleClient.requestDevice({ services: [SERVICE_UUID], optionalServices: [SERVICE_UUID] });
+        device = await BleClient.requestDevice({ services: [SERVICE_UUID] });
         activeStage = "selected";
         this.patch({ status: "selected", device });
       }
