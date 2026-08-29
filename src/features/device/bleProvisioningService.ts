@@ -109,7 +109,7 @@ class BleProvisioningService {
       options: Record<string, unknown>,
       callback: (result: { device: BleDevice }) => void,
     ) => Promise<void>;
-    await requestLEScan({ namePrefix: "ATEA-", allowExtendedAdvertising: true }, (result) => {
+    await requestLEScan({ namePrefix: "ATEA-" }, (result) => {
       if (!result.device?.deviceId) return;
       this.discoveredDevices.set(result.device.deviceId, result.device);
       this.patch({ nearbyDevices: [...this.discoveredDevices.values()] });
