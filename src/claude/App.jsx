@@ -1155,7 +1155,7 @@ function InstallerApp({onBack}) {
   const bleBusy=bleStageIndex>=0&&bleState.status!=="error";
   const bleConnected=bleState.status==="connected";
   const bleStageCopy={
-    idle:{title:"Ready to connect",detail:"Enter the installer PIN to begin."},
+    idle:{title:"Ready to connect",detail:"Find the nearby ATEA control box to begin."},
     scanning:{title:"Scanning for ATEA device",detail:"Choose the nearby control box in the Bluetooth window."},
     selected:{title:"Device selected",detail:bleState.device?.name||"ATEA control box selected."},
     connecting:{title:"Connecting to control box",detail:"Opening the Bluetooth service and notifications."},
