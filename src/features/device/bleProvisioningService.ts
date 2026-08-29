@@ -116,7 +116,7 @@ class BleProvisioningService {
         });
       }
     }, 15_000);
-    const requestLEScan = BleClient.requestLEScan as unknown as (
+    const requestLEScan = BleClient.requestLEScan.bind(BleClient) as unknown as (
       options: { scanMode: ScanMode; allowDuplicates: boolean; allowExtendedAdvertising: boolean },
       callback: (result: { device: BleDevice; localName?: string }) => void,
     ) => Promise<void>;
