@@ -32,6 +32,7 @@ export type BleProvisioningMessage = {
 export type BleProvisioningState = {
   status: BleProvisioningStatus;
   device?: BleDevice;
+  nearbyDevices?: BleDevice[];
   lastMessage?: BleProvisioningMessage;
   error?: string;
   failedStage?: BleConnectionStage;
@@ -66,6 +67,7 @@ type StateListener = (state: BleProvisioningState) => void;
 class BleProvisioningService {
   private readonly rememberedDeviceKey = "atea.installer.ble-device";
   private initialized = false;
+  private discoveredDevices = new Map<string, BleDevice>();
   private state: BleProvisioningState = { status: "idle" };
   private listeners = new Set<StateListener>();
   private waiters = new Map<
@@ -98,6 +100,42 @@ class BleProvisioningService {
     }
   }
 
+  async scanForDevices() {
+    await this.initialize();
+    if (!(await BleClient.isEnabled())) await BleClient.requestEnable();
+
+    this.discoveredDevices.clear();
+    this.patch({ status: "scanning", nearbyDevices: [], error: undefined, failedStage: undefined });
+    const noDeviceTimer = window.setTimeout(() => {
+      if (this.state.status === "scanning" && this.discoveredDevices.size === 0) {
+        void BleClient.stopLEScan().catch(() => undefined);
+        this.patch({
+          status: "error",
+          error: "No ATEA control box was found. Close nRF Connect, wait 30 seconds, then try again.",
+          failedStage: "scanning",
+        });
+      }
+    }, 15_000);
+    const requestLEScan = BleClient.requestLEScan as unknown as (
+      options: { scanMode: ScanMode; allowDuplicates: boolean },
+      callback: (result: { device: BleDevice; localName?: string }) => void,
+    ) => Promise<void>;
+    try {
+      await requestLEScan({ scanMode: ScanMode.SCAN_MODE_LOW_LATENCY, allowDuplicates: false }, (result) => {
+        const name = result.localName || result.device.name || "";
+        if (!name.startsWith("ATEA-") || !result.device.deviceId) return;
+        this.discoveredDevices.set(result.device.deviceId, { ...result.device, name });
+        window.clearTimeout(noDeviceTimer);
+        this.patch({ nearbyDevices: [...this.discoveredDevices.values()] });
+      });
+    } catch (error) {
+      window.clearTimeout(noDeviceTimer);
+      const message = error instanceof Error ? error.message : "Bluetooth scan failed.";
+      this.patch({ status: "error", error: message, failedStage: "scanning" });
+      throw error;
+    }
+  }
+
   async connect(pin: string, rememberedDeviceId?: string) {
     if (!/^\d{6}$/.test(pin)) throw new Error("Enter the six-digit setup PIN from the control-box label.");
 
@@ -107,7 +145,9 @@ class BleProvisioningService {
     if (this.state.status === "connected" && this.state.device) return this.state.lastMessage;
 
     let device: BleDevice | undefined;
-    let activeStage: BleConnectionStage = rememberedDeviceId ? "connecting" : "scanning";
+    let activeStage: BleConnectionStage = rememberedDeviceId && this.discoveredDevices.has(rememberedDeviceId)
+      ? "selected"
+      : rememberedDeviceId ? "connecting" : "scanning";
     this.patch({
       status: activeStage,
       device: undefined,
@@ -117,8 +157,11 @@ class BleProvisioningService {
 
     try {
       if (rememberedDeviceId) {
-        const rememberedDevices = await BleClient.getDevices([rememberedDeviceId]);
-        device = rememberedDevices[0];
+        device = this.discoveredDevices.get(rememberedDeviceId);
+        if (!device) {
+          const rememberedDevices = await BleClient.getDevices([rememberedDeviceId]);
+          device = rememberedDevices[0];
+        }
         if (!device) throw new Error("The saved ATEA control box is unavailable. Choose Find another device.");
       } else {
         device = await BleClient.requestDevice({ scanMode: ScanMode.SCAN_MODE_LOW_LATENCY });
@@ -128,6 +171,11 @@ class BleProvisioningService {
 
       activeStage = "connecting";
       this.patch({ status: "connecting", device });
+      try {
+        await BleClient.stopLEScan();
+      } catch {
+        // A remembered device may connect without a preceding scan.
+      }
       try {
         await BleClient.disconnect(device.deviceId);
       } catch {
@@ -234,7 +282,7 @@ class BleProvisioningService {
 
   private async initialize() {
     if (this.initialized) return;
-    await BleClient.initialize({ androidNeverForLocation: true });
+    await BleClient.initialize({ androidNeverForLocation: false });
     this.initialized = true;
   }
 
