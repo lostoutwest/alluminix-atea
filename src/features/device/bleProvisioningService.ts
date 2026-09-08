@@ -15,7 +15,7 @@ export type BleProvisioningStatus =
   | "scanning"
   | "selected"
   | "connecting"
-  | "authenticating"
+  | "verifying"
   | "connected"
   | "restarting"
   | "error";
@@ -26,7 +26,7 @@ export type BleProvisioningMessage = {
   message: string;
   deviceId?: string;
   commissioned?: boolean;
-  hardwareMode?: "enabled" | "network-only";
+  hardwareMode?: "full" | "prototype-hbridge" | "network-only";
 };
 
 export type BleProvisioningState = {
@@ -38,7 +38,7 @@ export type BleProvisioningState = {
   failedStage?: BleConnectionStage;
 };
 
-export type BleConnectionStage = "scanning" | "selected" | "connecting" | "authenticating";
+export type BleConnectionStage = "scanning" | "selected" | "connecting" | "verifying";
 
 export type RememberedBleDevice = {
   deviceId: string;
@@ -52,6 +52,8 @@ export type InstalledBlocks = {
   heater: boolean;
   warmWhite: boolean;
   rgb: boolean;
+  windThreshold: number;
+  windReliefAngle: number;
 };
 
 export type WiFiProvisioning = {
@@ -136,9 +138,7 @@ class BleProvisioningService {
     }
   }
 
-  async connect(pin: string, rememberedDeviceId?: string) {
-    if (!/^\d{6}$/.test(pin)) throw new Error("Enter the six-digit setup PIN from the control-box label.");
-
+  async connect(rememberedDeviceId?: string) {
     await this.initialize();
     if (!(await BleClient.isEnabled())) await BleClient.requestEnable();
 
@@ -193,9 +193,9 @@ class BleProvisioningService {
         (value) => this.onStatus(dataViewToText(value)),
       );
 
-      activeStage = "authenticating";
-      this.patch({ status: "authenticating", device });
-      const response = await this.sendAndWait("auth", { op: "a", p: pin });
+      activeStage = "verifying";
+      this.patch({ status: "verifying", device });
+      const response = await this.sendAndWait("status", { op: "s" });
       this.patch({
         status: "connected",
         device,
@@ -237,6 +237,8 @@ class BleProvisioningService {
       l: blocks.warmWhite || blocks.rgb,
       ww: blocks.warmWhite,
       rgb: blocks.rgb,
+      wt: blocks.windThreshold,
+      wr: blocks.windReliefAngle,
     });
   }
 
@@ -256,6 +258,10 @@ class BleProvisioningService {
 
   async requestStatus() {
     return this.sendAndWait("status", { op: "s" });
+  }
+
+  async sendInstallerTest(command: Record<string, unknown>) {
+    return this.sendAndWait("test", { op: "test", ...command });
   }
 
   async handoff() {

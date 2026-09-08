@@ -1,6 +1,6 @@
-// @ts-ignore - the Claude reference is intentionally kept as JSX so its visual structure stays exact.
-import ClaudeApp from "@/claude/App.jsx";
+// @ts-ignore - the application is maintained as JSX while the rest of the project migrates to TypeScript.
+import Application from "./App.jsx";
 
 export default function App() {
-  return <ClaudeApp />;
+  return <Application />;
 }

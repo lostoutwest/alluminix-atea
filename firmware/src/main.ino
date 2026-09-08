@@ -96,16 +96,18 @@
 #include <PubSubClient.h>
 #include <ArduinoJson.h>
 #include <Preferences.h>
+#include <time.h>
 #include <BLEDevice.h>
 #include <BLEServer.h>
 #include <BLEUtils.h>
-#include <BLE2902.h>
+#include <BLESecurity.h>
 #include "secrets.device.h"
 
 // ── DEVICE IDENTITY ────────────────────────────────────────────
 #define FIRMWARE_VERSION    "v1.0.1"
 #define HARDWARE_REV        "r1"
 #define MAX_ZONES           4
+#define MAX_SCHEDULES       8
 
 // ── NETWORK CONFIG (set at provisioning, stored in NVS) ────────
 // These are overridden by NVS values after first provisioning.
@@ -125,21 +127,54 @@
 // firmware/secrets.example.h when setting up a fresh checkout.
 
 // ── GPIO MAP ───────────────────────────────────────────────────
-// Relay pins per zone [extend, retract]
+// Pins for the XIAO ESP32-C6 demo prototype. The actuator uses the capital
+// A/B pair on the HC-160A. The two 24V LED runs each use their own PWM input.
+// Unused zones are deliberately unmapped so the legacy S3 pin map cannot leak
+// into the C6 build.
+#if defined(CONFIG_IDF_TARGET_ESP32C6)
+const int RELAY_EXTEND[MAX_ZONES]  = {D8, -1, -1, -1};  // D8 = GPIO19
+const int RELAY_RETRACT[MAX_ZONES] = {D9, -1, -1, -1};  // D9 = GPIO20
+const int PROTOTYPE_ACTUATOR_PWM   = D10;                // D10 = GPIO18 → HC-160A PWM
+const int WALL_OPEN_PIN             = D3;                 // D3 = GPIO21, switch to GND
+const int WALL_CLOSE_PIN            = D4;                 // D4 = GPIO22, switch to GND
+const int WALL_LIGHT_PIN            = D1;                 // D1 = GPIO1, maintained switch to GND
+const int BENCH_LIGHT_PWM_1         = D5;                 // D5 = GPIO23 → PWM module 1
+const int BENCH_LIGHT_PWM_2         = D6;                 // D6 = GPIO16 → PWM module 2
+const int ADC_FEEDBACK[MAX_ZONES]  = {-1, -1, -1, -1};
+#else
 const int RELAY_EXTEND[MAX_ZONES]  = {18, 20, 35, 37};
 const int RELAY_RETRACT[MAX_ZONES] = {19, 21, 36, 38};
+const int PROTOTYPE_HBRIDGE_ENABLE = -1;
+const int PROTOTYPE_ACTUATOR_PWM   = -1;
+const int WALL_OPEN_PIN             = -1;
+const int WALL_CLOSE_PIN            = -1;
+const int WALL_LIGHT_PIN            = -1;
+const int BENCH_LIGHT_PWM_1         = -1;
+const int BENCH_LIGHT_PWM_2         = -1;
 
 // ADC feedback pins per zone (violet wire via voltage divider)
 const int ADC_FEEDBACK[MAX_ZONES]  = {1, 2, 3, 4};
+#endif
 
-// LED MOSFET PWM pins per zone
+// Legacy full-hardware LED MOSFET PWM pins per zone
 const int LED_PWM[MAX_ZONES]       = {5, 6, 7, 8};
+
+constexpr uint32_t HC160_PWM_FREQ = 15000;
+constexpr uint8_t HC160_PWM_RESOLUTION = 8;
+constexpr uint8_t HC160_PWM_MAX = 250; // HC-160A accepts 0–98% duty
+constexpr uint8_t HC160_ACTUATOR_PWM_CHANNEL = 4;
+constexpr uint8_t DEMO_LIGHT_PWM_CHANNEL_1 = 5;
+constexpr uint8_t DEMO_LIGHT_PWM_CHANNEL_2 = 6;
 
 // Other
 #define PIN_HEATER_RELAY    9    // Active LOW (230V relay coil)
 #define PIN_RAIN_SENSOR     10   // Analog — dry=high, wet=low
 #define PIN_WIND_PULSE      11   // Interrupt — anemometer pulse
-#define PIN_STATUS_LED      2    // Onboard LED
+#if defined(CONFIG_IDF_TARGET_ESP32C6)
+const int PIN_STATUS_LED = LED_BUILTIN;
+#else
+const int PIN_STATUS_LED = 2;    // Onboard LED
+#endif
 
 // Wire a momentary service switch between this configured GPIO and GND. The
 // default avoids a boot strap pin until the enclosure wiring is finalised.
@@ -157,6 +192,17 @@ const int LED_PWM[MAX_ZONES]       = {5, 6, 7, 8};
 #define RAIN_THRESHOLD      1500    // ADC < this = rain detected
 #define WIND_PULSES_PER_KMH 1.2f
 #define ACTUATOR_RUNTIME_MS 25000   // Max 25s full travel, safety cutoff
+#define PROTOTYPE_JOG_MS    1500    // Minimum protected prototype movement pulse
+#define WALL_DEBOUNCE_MS    40
+#define WIFI_RETRY_MS       10000UL
+#define WIFI_BLE_RECOVERY_MS 120000UL
+
+// The normal XIAO build is network-only. The separate
+// seeed_xiao_esp32c6_hbridge environment must be selected deliberately to arm
+// D8/D9 after the bridge input logic and external pull-downs are confirmed.
+#ifndef ATEA_C6_HBRIDGE_ARMED
+#define ATEA_C6_HBRIDGE_ARMED 0
+#endif
 
 // ── STATE STRUCTURES ───────────────────────────────────────────
 struct ZoneState {
@@ -165,7 +211,10 @@ struct ZoneState {
   float   angleDeg      = 0;
   float   targetAngle   = 0;
   bool    moving        = false;
+  int8_t  direction     = 0;  // -1 close, 0 stopped, +1 open
   unsigned long moveStart = 0;
+  unsigned long prototypeRunMs = PROTOTYPE_JOG_MS;
+  unsigned long timedTravelMs = ACTUATOR_RUNTIME_MS;
   // Calibration (from installer, stored in NVS)
   float   openLimit     = 85.0f;
   float   closeLimit    = 0.0f;
@@ -207,10 +256,20 @@ struct SensorData {
   unsigned long lastWindCalc = 0;
 };
 
+struct ScheduleEntry {
+  bool    on = false;
+  uint8_t hour = 0;
+  uint8_t minute = 0;
+  uint8_t daysMask = 0;
+  char    sceneId[16] = "";
+  uint32_t lastRunKey = 0;
+};
+
 // ── GLOBALS ────────────────────────────────────────────────────
 ZoneState   zones[MAX_ZONES];
 SystemState sys;
 SensorData  sensors;
+ScheduleEntry schedules[MAX_SCHEDULES];
 Preferences prefs;
 WiFiClientSecure wifiClient;
 PubSubClient     mqtt(wifiClient);
@@ -226,37 +285,90 @@ unsigned long lastSensorRead    = 0;
 unsigned long lastStatePublish  = 0;
 unsigned long lastMqttRetry     = 0;
 unsigned long lastHeartbeat     = 0;
+unsigned long lastWiFiRetry     = 0;
+unsigned long wifiDisconnectedSince = 0;
 bool          stateChanged      = false;
 bool          deviceCommissioned = false;
-bool          bleAuthenticated = false;
 bool          bleProvisioningActive = false;
+bool          bleProvisioningInitialized = false;
 unsigned long pendingProvisioningRestart = 0;
 unsigned long serviceButtonHoldStart = 0;
 bool          serviceButtonTriggered = false;
-String        setupPin;
+String        provisionedWifiSsid;
+String        provisionedWifiPass;
+bool          wifiConfigured = false;
+bool          clockConfigured = false;
+int           lastScheduleMinute = -1;
 BLEServer*    provisioningServer = nullptr;
 BLECharacteristic* provisioningStatus = nullptr;
+TimerHandle_t prototypeMotorTimer = nullptr;
+volatile int prototypeTimerZone = -1;
+unsigned long travelCalibrationStart[MAX_ZONES] = {};
+bool travelCalibrationPending[MAX_ZONES] = {};
+bool wallOpenStable = false;
+bool wallCloseStable = false;
+bool wallOpenCandidate = false;
+bool wallCloseCandidate = false;
+bool wallLightStable = false;
+bool wallLightCandidate = false;
+unsigned long wallCandidateSince = 0;
+int8_t wallAction = 0;
 
-// This GPIO map is designed for ESP32-S3. On a classic ESP32 such as the
-// NodeMCU-32S, several mapped pins are connected to SPI flash or cannot drive
-// outputs. Every non-S3 target therefore runs network-only without GPIO.
-#if defined(CONFIG_IDF_TARGET_ESP32S3)
+// Full roof I/O remains S3-only. The C6 build enables only the isolated
+// HC-160A actuator/light bench channels; sensors and heater stay disabled.
+#if defined(CONFIG_IDF_TARGET_ESP32C6)
+constexpr bool PROTOTYPE_HBRIDGE = ATEA_C6_HBRIDGE_ARMED == 1;
+constexpr bool FULL_HARDWARE_GPIO_ENABLED = false;
+constexpr bool HARDWARE_GPIO_ENABLED = PROTOTYPE_HBRIDGE;
+constexpr bool MOTOR_FEEDBACK_ENABLED = false;
+#elif defined(CONFIG_IDF_TARGET_ESP32S3)
+constexpr bool PROTOTYPE_HBRIDGE = false;
+constexpr bool FULL_HARDWARE_GPIO_ENABLED = true;
 constexpr bool HARDWARE_GPIO_ENABLED = true;
+constexpr bool MOTOR_FEEDBACK_ENABLED = true;
 #else
+constexpr bool PROTOTYPE_HBRIDGE = false;
+constexpr bool FULL_HARDWARE_GPIO_ENABLED = false;
 constexpr bool HARDWARE_GPIO_ENABLED = false;
+constexpr bool MOTOR_FEEDBACK_ENABLED = false;
 #endif
 
-void startBleProvisioning();
+bool zoneHardwareMapped(int idx) {
+  if (idx < 0 || idx >= MAX_ZONES) return false;
+  if (PROTOTYPE_HBRIDGE) return idx == 0;
+  return RELAY_EXTEND[idx] >= 0 && RELAY_RETRACT[idx] >= 0;
+}
+
+bool zoneControlEnabled(int idx) {
+  return zoneHardwareMapped(idx) && zones[idx].enabled;
+}
+
+const char* hardwareModeName() {
+  if (PROTOTYPE_HBRIDGE) return "prototype-hbridge";
+  if (FULL_HARDWARE_GPIO_ENABLED) return "full";
+  return "network-only";
+}
+
+void startBleProvisioning(bool allowCommissioned = false);
 void stopBleProvisioning();
 void handleBleCommand(const String& message);
 void publishBleStatus(const char* type, bool ok, const char* message);
 void checkServiceButton(unsigned long now);
 void enterServiceMode();
+void initMotorOutputsSafe();
+void checkWallControls(unsigned long now);
+void prototypeMotorTimerCallback(TimerHandle_t timer);
+void maintainWiFi(unsigned long now);
+void runSchedules();
+void loadSchedules();
+void saveSchedules();
+void handleScheduleCommand(JsonDocument& doc);
+void applyScene(const char* sceneId);
+void IRAM_ATTR windISR();
 
 class ProvisioningServerCallbacks : public BLEServerCallbacks {
   void onDisconnect(BLEServer*) override {
-    bleAuthenticated = false;
-    if (bleProvisioningActive && !deviceCommissioned) {
+    if (bleProvisioningActive) {
       BLEDevice::startAdvertising();
     }
   }
@@ -310,8 +422,11 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
 // ══════════════════════════════════════════════════════════════
 void setup() {
   Serial.begin(115200);
+  // Put both H-bridge inputs in the inactive state before BLE, Wi-Fi or NVS
+  // setup can delay the rest of startup.
+  initMotorOutputsSafe();
   Serial.println("\n╔═══════════════════════════════╗");
-  Serial.println("║  ATEA AUTOMATION  ·  v1.0.0  ║");
+  Serial.println("║  ATEA AUTOMATION  ·  v1.0.1  ║");
   Serial.println("╚═══════════════════════════════╝");
 
   // Load commissioning identity before starting BLE or network services.
@@ -320,17 +435,32 @@ void setup() {
   // Load hardware/system config from NVS flash
   loadConfig();
 
+  if (PROTOTYPE_HBRIDGE) {
+    prototypeMotorTimer = xTimerCreate(
+      "c6MotorStop",
+      pdMS_TO_TICKS(PROTOTYPE_JOG_MS),
+      pdFALSE,
+      nullptr,
+      prototypeMotorTimerCallback
+    );
+    if (!prototypeMotorTimer) {
+      Serial.println("FATAL: C6 motor safety timer unavailable; H-bridge commands disabled");
+    }
+  }
+
   if (SERVICE_BUTTON_PIN >= 0) {
     pinMode(SERVICE_BUTTON_PIN, INPUT_PULLUP);
     Serial.printf("Service button enabled on GPIO %d; hold for 10 seconds to reopen BLE setup\n", SERVICE_BUTTON_PIN);
   }
 
-  if (!deviceCommissioned) startBleProvisioning();
+  // Keep the control box discoverable after handoff, unpairing, and power cycles.
+  // BLE commands remain protected by the encrypted commissioning characteristic.
+  startBleProvisioning(true);
 
   if (HARDWARE_GPIO_ENABLED) {
     initGPIO();
 
-    if (sys.warmWhiteInstalled) {
+    if (FULL_HARDWARE_GPIO_ENABLED && sys.warmWhiteInstalled) {
       for (int i = 0; i < MAX_ZONES; i++) {
         if (!zones[i].enabled) continue;
         ledcAttachChannel(LED_PWM[i], PWM_FREQ, PWM_RESOLUTION, PWM_CHANNEL_BASE + i);
@@ -338,17 +468,23 @@ void setup() {
       }
     }
 
-    if (sys.heaterInstalled) digitalWrite(PIN_HEATER_RELAY, HIGH);
+    if (FULL_HARDWARE_GPIO_ENABLED && sys.heaterInstalled) digitalWrite(PIN_HEATER_RELAY, HIGH);
 
-    if (sys.windSensorEnabled) {
+    if (FULL_HARDWARE_GPIO_ENABLED && sys.windSensorEnabled) {
       pinMode(PIN_WIND_PULSE, INPUT_PULLUP);
       attachInterrupt(digitalPinToInterrupt(PIN_WIND_PULSE), windISR, FALLING);
       Serial.println("✓ Wind sensor enabled");
-    } else {
+    } else if (FULL_HARDWARE_GPIO_ENABLED) {
       Serial.println("  Wind sensor disabled (not installed)");
     }
+    if (PROTOTYPE_HBRIDGE) {
+      Serial.printf(
+        "XIAO C6 demo armed: actuator PWM=D10/GPIO18, OPEN=A/D8, CLOSE=B/D9, wall OPEN=D3/GPIO21, wall CLOSE=D4/GPIO22, wall LIGHT=D1/GPIO1, LED PWM1=D5/GPIO23, LED PWM2=D6/GPIO16, max pulse=%dms\n",
+        PROTOTYPE_JOG_MS
+      );
+    }
   } else {
-    Serial.println("⚠ SAFE MODE: NodeMCU-32S/classic ESP32; all hardware GPIO disabled");
+    Serial.println("SAFE MODE: hardware GPIO disabled");
   }
 
   // Connect WiFi
@@ -360,6 +496,8 @@ void setup() {
   mqtt.setCallback(onMqttMessage);
   mqtt.setBufferSize(1024);
   connectMQTT();
+
+  loadSchedules();
 
   // Apply saved state to hardware
   applyLED(-1);      // All zones
@@ -384,6 +522,7 @@ void loop() {
   checkServiceButton(now);
 
   // ── MQTT keepalive ──
+  maintainWiFi(now);
   if (!mqtt.connected()) {
     if (now - lastMqttRetry > 5000) {
       lastMqttRetry = now;
@@ -392,8 +531,12 @@ void loop() {
   }
   mqtt.loop();
 
+  // Controller-side routines continue to run while the phone is closed.
+  runSchedules();
+  checkWallControls(now);
+
   // ── Sensor read every 5s ──
-  if (HARDWARE_GPIO_ENABLED && now - lastSensorRead > 5000) {
+  if (FULL_HARDWARE_GPIO_ENABLED && now - lastSensorRead > 5000) {
     lastSensorRead = now;
     readSensors();
     runSafetyLogic();
@@ -401,7 +544,7 @@ void loop() {
   }
 
   // ── Wind speed calculation every 3s ──
-  if (HARDWARE_GPIO_ENABLED && sys.windSensorEnabled && now - sensors.lastWindCalc > 3000) {
+  if (FULL_HARDWARE_GPIO_ENABLED && sys.windSensorEnabled && now - sensors.lastWindCalc > 3000) {
     float elapsed = (now - sensors.lastWindCalc) / 1000.0f;
     sensors.windSpeedKmh = (sensors.windPulses / elapsed) / WIND_PULSES_PER_KMH;
     sensors.windPulses = 0;
@@ -409,9 +552,10 @@ void loop() {
   }
 
   // ── Actuator safety cutoff ──
-  // Stop any zone that's been moving longer than ACTUATOR_RUNTIME_MS
+  // Backstop the feedback controller and the C6 bench jog.
   for (int i = 0; i < MAX_ZONES; i++) {
-    if (zones[i].moving && (now - zones[i].moveStart > ACTUATOR_RUNTIME_MS)) {
+    const unsigned long maxRuntime = PROTOTYPE_HBRIDGE ? max(zones[i].timedTravelMs, (unsigned long)PROTOTYPE_JOG_MS) : ACTUATOR_RUNTIME_MS;
+    if (zones[i].moving && (millis() - zones[i].moveStart > maxRuntime)) {
       stopZone(i);
       Serial.printf("⚠ Zone %d safety cutoff — max runtime exceeded\n", i+1);
       stateChanged = true;
@@ -419,11 +563,12 @@ void loop() {
   }
 
   // ── Publish state heartbeat every 30s or on change ──
-  if (stateChanged || (now - lastStatePublish > 30000)) {
+  const bool changed = stateChanged;
+  if (changed || (now - lastStatePublish > 30000)) {
     lastStatePublish = now;
     stateChanged = false;
     publishState();
-    saveState();
+    if (changed) saveState();
   }
 
   // ── Status LED ──
@@ -456,6 +601,47 @@ void checkServiceButton(unsigned long now) {
   serviceButtonTriggered = false;
 }
 
+void checkWallControls(unsigned long now) {
+  if (!PROTOTYPE_HBRIDGE) return;
+
+  const bool openPressed = digitalRead(WALL_OPEN_PIN) == LOW;
+  const bool closePressed = digitalRead(WALL_CLOSE_PIN) == LOW;
+  const bool lightsEnabled = digitalRead(WALL_LIGHT_PIN) == LOW;
+  if (openPressed != wallOpenCandidate || closePressed != wallCloseCandidate ||
+      lightsEnabled != wallLightCandidate) {
+    wallOpenCandidate = openPressed;
+    wallCloseCandidate = closePressed;
+    wallLightCandidate = lightsEnabled;
+    wallCandidateSince = now;
+    return;
+  }
+  if (now - wallCandidateSince < WALL_DEBOUNCE_MS) return;
+  if (wallOpenStable == wallOpenCandidate && wallCloseStable == wallCloseCandidate &&
+      wallLightStable == wallLightCandidate) return;
+
+  wallOpenStable = wallOpenCandidate;
+  wallCloseStable = wallCloseCandidate;
+  const bool lightChanged = wallLightStable != wallLightCandidate;
+  wallLightStable = wallLightCandidate;
+  if (lightChanged) {
+    sys.ledOn = wallLightStable;
+    applyLED(-1);
+    Serial.printf("  Wall lights: %s\n", wallLightStable ? "ON" : "OFF");
+  }
+  const int8_t requestedAction = (wallOpenStable == wallCloseStable) ? 0 : (wallOpenStable ? 1 : -1);
+  if (requestedAction == wallAction) return;
+
+  wallAction = requestedAction;
+  if (wallAction == 0) {
+    stopZone(0);
+    Serial.println("  Wall control released or conflicting: actuator stopped");
+  } else {
+    moveZoneTo(0, wallAction > 0 ? zones[0].openLimit : zones[0].closeLimit);
+    Serial.printf("  Wall control: %s\n", wallAction > 0 ? "OPEN" : "CLOSE");
+  }
+  stateChanged = true;
+}
+
 void enterServiceMode() {
   for (int i = 0; i < MAX_ZONES; i++) {
     if (zones[i].moving) stopZone(i);
@@ -477,7 +663,7 @@ void enterServiceMode() {
 
 // ══════════════════════════════════════════════════════════════
 //  MQTT MESSAGE HANDLER
-//  Topic: atea/{tenantId}/{userId}/cmd
+//  Topic: atea/{tenantId}/{userId}/{deviceId}/cmd
 // ══════════════════════════════════════════════════════════════
 void onMqttMessage(char* topic, byte* payload, unsigned int length) {
   Serial.printf("\n📨 CMD [%s]\n", topic);
@@ -489,6 +675,10 @@ void onMqttMessage(char* topic, byte* payload, unsigned int length) {
   }
 
   const char* cmd = doc["cmd"] | "";
+  if (strlen(cmd) == 0) {
+    Serial.println("  Command rejected: missing cmd");
+    return;
+  }
 
   // ── LOUVER CONTROL ──
   if (strcmp(cmd, "louver") == 0) {
@@ -496,10 +686,15 @@ void onMqttMessage(char* topic, byte* payload, unsigned int length) {
     bool openCmd = doc["open"] | false;
     float angle  = doc["angle"] | (openCmd ? 60.0f : 0.0f);
 
+    if (!isfinite(angle) || angle < 0.0f || angle > 90.0f || zoneIdx < -1 || zoneIdx > MAX_ZONES) {
+      Serial.println("  Louver command rejected: invalid zone or angle");
+      return;
+    }
+
     if (zoneIdx == -1 || sys.zonesLocked) {
       // All zones
       for (int i = 0; i < MAX_ZONES; i++) {
-        if (zones[i].enabled) moveZoneTo(i, angle);
+        if (zoneControlEnabled(i)) moveZoneTo(i, angle);
       }
     } else if (zoneIdx >= 1 && zoneIdx <= MAX_ZONES) {
       moveZoneTo(zoneIdx - 1, angle);
@@ -508,26 +703,38 @@ void onMqttMessage(char* topic, byte* payload, unsigned int length) {
 
   // ── LED ──
   else if (strcmp(cmd, "led") == 0) {
+    int zoneIdx = doc["zone"] | -1;
+    if (zoneIdx < -1 || zoneIdx > MAX_ZONES) {
+      Serial.println("  LED command rejected: invalid zone");
+      return;
+    }
     if (doc.containsKey("on"))         sys.ledOn      = doc["on"].as<bool>();
-    if (doc.containsKey("brightness")) sys.brightness = doc["brightness"].as<uint8_t>();
+    if (PROTOTYPE_HBRIDGE && !wallLightStable) sys.ledOn = false;
+    if (doc.containsKey("brightness")) sys.brightness = constrain(doc["brightness"].as<int>(), 0, 255);
     if (doc.containsKey("r"))          sys.ledR       = doc["r"].as<uint8_t>();
     if (doc.containsKey("g"))          sys.ledG       = doc["g"].as<uint8_t>();
     if (doc.containsKey("b"))          sys.ledB       = doc["b"].as<uint8_t>();
-    int zoneIdx = doc["zone"] | -1;
     applyLED(zoneIdx == -1 ? -1 : zoneIdx - 1);
   }
 
   // ── HEATER ──
   else if (strcmp(cmd, "heater") == 0) {
     if (doc.containsKey("on"))     sys.heaterOn     = doc["on"].as<bool>();
-    if (doc.containsKey("target")) sys.heaterTarget = doc["target"].as<uint8_t>();
-    if (doc.containsKey("power"))  sys.heaterPower  = doc["power"].as<uint8_t>();
+    if (doc.containsKey("target")) sys.heaterTarget = constrain(doc["target"].as<int>(), 5, 35);
+    if (doc.containsKey("power"))  sys.heaterPower  = constrain(doc["power"].as<int>(), 0, 100);
     applyHeater();
   }
 
   // ── SCENE ──
   else if (strcmp(cmd, "scene") == 0) {
     const char* sceneId = doc["sceneId"] | "off";
+    const bool knownScene = strcmp(sceneId, "entertain") == 0 || strcmp(sceneId, "shade") == 0 ||
+      strcmp(sceneId, "evening") == 0 || strcmp(sceneId, "storm") == 0 ||
+      strcmp(sceneId, "sunrise") == 0 || strcmp(sceneId, "open") == 0 || strcmp(sceneId, "off") == 0;
+    if (!knownScene) {
+      Serial.println("  Scene command rejected: unknown scene");
+      return;
+    }
     applyScene(sceneId);
   }
 
@@ -539,6 +746,12 @@ void onMqttMessage(char* topic, byte* payload, unsigned int length) {
   // ── ZONES LOCK ──
   else if (strcmp(cmd, "zonesLocked") == 0) {
     sys.zonesLocked = doc["locked"] | true;
+  }
+
+  // ── CONTROLLER SCHEDULE ──
+  else if (strcmp(cmd, "schedule") == 0) {
+    handleScheduleCommand(doc);
+    return;
   }
 
   // ── STOP ──
@@ -569,13 +782,66 @@ void onMqttMessage(char* topic, byte* payload, unsigned int length) {
 // ══════════════════════════════════════════════════════════════
 
 void moveZoneTo(int idx, float targetDeg) {
-  if (idx < 0 || idx >= MAX_ZONES || !zones[idx].enabled) return;
+  if (!zoneControlEnabled(idx)) return;
   if (!HARDWARE_GPIO_ENABLED) {
     Serial.printf("  SAFE MODE: Zone %d hardware command ignored\n", idx + 1);
     return;
   }
   targetDeg = constrain(targetDeg, zones[idx].closeLimit, zones[idx].openLimit);
   zones[idx].targetAngle = targetDeg;
+
+  if (PROTOTYPE_HBRIDGE) {
+    if (!prototypeMotorTimer) {
+      Serial.println("  C6 motor command rejected: safety timer unavailable");
+      return;
+    }
+
+    const float current = constrain(zones[idx].angleDeg, zones[idx].closeLimit, zones[idx].openLimit);
+    const float travel = max(1.0f, zones[idx].openLimit - zones[idx].closeLimit);
+    const float distance = abs(targetDeg - current);
+    if (distance < 1.0f) {
+      stopZone(idx);
+      Serial.printf("  Zone %d already at %.0f%%\n", idx + 1, ((current - zones[idx].closeLimit) / travel) * 100.0f);
+      return;
+    }
+
+    const int8_t requestedDirection = targetDeg > current ? 1 : -1;
+    if (zones[idx].moving && zones[idx].direction == requestedDirection) {
+      Serial.println("  Duplicate C6 motor command ignored; safety timer was not extended");
+      return;
+    }
+    if (zones[idx].moving) stopZone(idx);
+
+    // Set HC-160A PWM to zero before changing either direction input.
+    ledcWriteChannel(HC160_ACTUATOR_PWM_CHANNEL, 0);
+    digitalWrite(RELAY_EXTEND[idx], LOW);
+    digitalWrite(RELAY_RETRACT[idx], LOW);
+    delay(50);
+    if (requestedDirection > 0) digitalWrite(RELAY_EXTEND[idx], HIGH);
+    else digitalWrite(RELAY_RETRACT[idx], HIGH);
+    delay(2);
+    ledcWriteChannel(HC160_ACTUATOR_PWM_CHANNEL, HC160_PWM_MAX);
+
+    zones[idx].moving = true;
+    zones[idx].direction = requestedDirection;
+    zones[idx].moveStart = millis();
+    zones[idx].prototypeRunMs = constrain((unsigned long)((distance / travel) * zones[idx].timedTravelMs), (unsigned long)PROTOTYPE_JOG_MS, zones[idx].timedTravelMs);
+    if (travelCalibrationPending[idx] && requestedDirection > 0 && current <= zones[idx].closeLimit + 1.0f) {
+      travelCalibrationStart[idx] = millis();
+      travelCalibrationPending[idx] = false;
+      Serial.printf("  Zone %d travel timing started\n", idx + 1);
+    }
+    zones[idx].targetAngle = targetDeg;
+    zones[idx].isOpen = targetDeg > zones[idx].closeLimit + 1.0f;
+    if (prototypeMotorTimer) {
+      xTimerChangePeriod(prototypeMotorTimer, pdMS_TO_TICKS(zones[idx].prototypeRunMs), 0);
+      xTimerStart(prototypeMotorTimer, 0);
+    }
+    prototypeTimerZone = idx;
+    Serial.printf("  Zone %d C6 TIMED %s to %.0f%% for at most %lu ms\n", idx + 1, requestedDirection > 0 ? "OPEN" : "CLOSE", ((targetDeg - zones[idx].closeLimit) / travel) * 100.0f, zones[idx].prototypeRunMs);
+    stateChanged = true;
+    return;
+  }
 
   float current = readFeedbackDeg(idx);
   float diff = targetDeg - current;
@@ -601,12 +867,17 @@ void moveZoneTo(int idx, float targetDeg) {
   }
 
   zones[idx].moving    = true;
+  zones[idx].direction = diff > 0 ? 1 : -1;
   zones[idx].moveStart = millis();
   zones[idx].isOpen    = (targetDeg > 5.0f);
   zones[idx].angleDeg  = targetDeg;
 
-  // Start position monitoring task
-  xTaskCreate(monitorZoneTask, "zoneMonitor", 2048, (void*)(intptr_t)idx, 1, NULL);
+  // The C6 prototype has no position feedback. It runs until a STOP command,
+  // reversal, or the global actuator safety timeout. Full hardware continues
+  // to use closed-loop feedback monitoring.
+  if (MOTOR_FEEDBACK_ENABLED) {
+    xTaskCreate(monitorZoneTask, "zoneMonitor", 2048, (void*)(intptr_t)idx, 1, NULL);
+  }
 }
 
 // FreeRTOS task: monitors feedback and stops actuator when target reached
@@ -642,20 +913,31 @@ void monitorZoneTask(void* param) {
 }
 
 void stopZone(int idx) {
-  if (idx < 0 || idx >= MAX_ZONES || !zones[idx].enabled) return;
+  if (!zoneControlEnabled(idx)) return;
   if (!HARDWARE_GPIO_ENABLED) {
     zones[idx].moving = false;
     return;
   }
+  if (PROTOTYPE_HBRIDGE && zones[idx].moving) {
+    const unsigned long elapsed = min(millis() - zones[idx].moveStart, zones[idx].prototypeRunMs);
+    const float span = max(1.0f, zones[idx].openLimit - zones[idx].closeLimit);
+    const float moved = ((float)elapsed / (float)max(1UL, zones[idx].timedTravelMs)) * span;
+    zones[idx].angleDeg = constrain(zones[idx].angleDeg + (zones[idx].direction * moved), zones[idx].closeLimit, zones[idx].openLimit);
+    zones[idx].targetAngle = zones[idx].angleDeg;
+    zones[idx].isOpen = zones[idx].angleDeg > zones[idx].closeLimit + 1.0f;
+  }
+  if (PROTOTYPE_HBRIDGE) ledcWriteChannel(HC160_ACTUATOR_PWM_CHANNEL, 0);
   digitalWrite(RELAY_EXTEND[idx],  LOW);
   digitalWrite(RELAY_RETRACT[idx], LOW);
+  if (PROTOTYPE_HBRIDGE && prototypeTimerZone == idx) prototypeTimerZone = -1;
   zones[idx].moving = false;
+  zones[idx].direction = 0;
   Serial.printf("  Zone %d STOPPED\n", idx+1);
 }
 
 float readFeedbackDeg(int idx) {
   if (idx < 0 || idx >= MAX_ZONES) return 0;
-  if (!HARDWARE_GPIO_ENABLED) return zones[idx].angleDeg;
+  if (!MOTOR_FEEDBACK_ENABLED) return zones[idx].angleDeg;
   int raw = analogRead(ADC_FEEDBACK[idx]);  // 12-bit: 0–4095
   raw = constrain(raw, zones[idx].feedbackMin, zones[idx].feedbackMax);
   float pct = (float)(raw - zones[idx].feedbackMin) / (zones[idx].feedbackMax - zones[idx].feedbackMin);
@@ -667,7 +949,14 @@ float readFeedbackDeg(int idx) {
 // ══════════════════════════════════════════════════════════════
 
 void applyLED(int zoneIdx) {
-  if (!HARDWARE_GPIO_ENABLED) {
+  if (PROTOTYPE_HBRIDGE) {
+    const uint8_t pwmVal = sys.ledOn ? map(sys.brightness, 0, 255, 0, HC160_PWM_MAX) : 0;
+    ledcWriteChannel(DEMO_LIGHT_PWM_CHANNEL_1, pwmVal);
+    ledcWriteChannel(DEMO_LIGHT_PWM_CHANNEL_2, pwmVal);
+    Serial.printf("  Demo lights → %s %d%% (PWM1/PWM2=%d)\n", sys.ledOn ? "ON" : "OFF", sys.brightness, pwmVal);
+    return;
+  }
+  if (!FULL_HARDWARE_GPIO_ENABLED) {
     Serial.println("  SAFE MODE: LED hardware command ignored");
     return;
   }
@@ -691,7 +980,7 @@ void applyLED(int zoneIdx) {
 // ══════════════════════════════════════════════════════════════
 
 void applyHeater() {
-  if (!HARDWARE_GPIO_ENABLED) {
+  if (!FULL_HARDWARE_GPIO_ENABLED) {
     Serial.println("  SAFE MODE: heater hardware command ignored");
     return;
   }
@@ -707,7 +996,12 @@ void applyHeater() {
 
 void applyScene(const char* sceneId) {
   Serial.printf("  Scene → %s\n", sceneId);
-  strncpy(sys.activeScene, sceneId, 15);
+  if (PROTOTYPE_HBRIDGE && strcmp(sceneId, "open") != 0 && strcmp(sceneId, "sunrise") != 0 &&
+      strcmp(sceneId, "storm") != 0 && strcmp(sceneId, "off") != 0) {
+    Serial.println("  Scene rejected: C6 bench mode has no intermediate-position feedback");
+    return;
+  }
+  snprintf(sys.activeScene, sizeof(sys.activeScene), "%s", sceneId);
 
   if      (strcmp(sceneId, "entertain") == 0) { moveAllZones(75); sys.brightness=165; sys.ledOn=true;  sys.heaterOn=false; }
   else if (strcmp(sceneId, "shade")     == 0) { moveAllZones(15); sys.brightness=76;  sys.ledOn=true;  sys.heaterOn=false; }
@@ -723,7 +1017,7 @@ void applyScene(const char* sceneId) {
 
 void moveAllZones(float deg) {
   for (int i = 0; i < MAX_ZONES; i++) {
-    if (zones[i].enabled) moveZoneTo(i, deg);
+    if (zoneControlEnabled(i)) moveZoneTo(i, deg);
   }
 }
 
@@ -732,7 +1026,7 @@ void moveAllZones(float deg) {
 // ══════════════════════════════════════════════════════════════
 
 void readSensors() {
-  if (!HARDWARE_GPIO_ENABLED) return;
+  if (!FULL_HARDWARE_GPIO_ENABLED) return;
   if (!sys.rainSensorEnabled) {
     sensors.rainRaw = 0;
     sensors.raining = false;
@@ -751,7 +1045,7 @@ void readSensors() {
 // ══════════════════════════════════════════════════════════════
 
 void runSafetyLogic() {
-  if (!HARDWARE_GPIO_ENABLED) return;
+  if (!FULL_HARDWARE_GPIO_ENABLED) return;
   bool windHigh = sys.windSensorEnabled && (sensors.windSpeedKmh > sys.windThreshold);
   bool rainOn   = sensors.raining;
 
@@ -791,7 +1085,7 @@ void publishState() {
   doc["deviceId"]       = DEVICE_ID;
   doc["firmware"]       = FIRMWARE_VERSION;
   doc["status"]         = "online";
-  doc["hardwareMode"]   = HARDWARE_GPIO_ENABLED ? "enabled" : "network-only";
+  doc["hardwareMode"]   = hardwareModeName();
   doc["ts"]             = millis();
   doc["ledOn"]          = sys.ledOn;
   doc["brightness"]     = sys.brightness;
@@ -819,11 +1113,14 @@ void publishState() {
   for (int i = 0; i < MAX_ZONES; i++) {
     JsonObject z = zArr.createNestedObject();
     z["index"]    = i + 1;
-    z["enabled"]  = zones[i].enabled;
+    z["enabled"]  = zoneControlEnabled(i);
     z["open"]     = zones[i].isOpen;
     z["angle"]    = zones[i].angleDeg;
     z["moving"]   = zones[i].moving;
-    z["feedback"] = readFeedbackDeg(i);
+    z["direction"] = zones[i].direction;
+    z["feedbackAvailable"] = MOTOR_FEEDBACK_ENABLED;
+    if (MOTOR_FEEDBACK_ENABLED) z["feedback"] = readFeedbackDeg(i);
+    else z["feedback"] = nullptr;
   }
 
   char buf[768];
@@ -854,14 +1151,6 @@ void loadProvisioningState() {
   prefs.begin("atea", false);
   DEVICE_ID = prefs.getString("device_id", DEFAULT_DEVICE_ID);
   deviceCommissioned = prefs.getBool("commissioned", false);
-  setupPin = prefs.getString("setup_pin", "");
-
-  if (setupPin.length() != 6) {
-    setupPin = String((uint32_t)(esp_random() % 900000U) + 100000U);
-    prefs.putString("setup_pin", setupPin);
-    Serial.println("⚠ New six-digit setup PIN generated; add it to the device label");
-    Serial.printf("SETUP PIN: %s\n", setupPin.c_str());
-  }
   prefs.end();
 }
 
@@ -873,50 +1162,72 @@ void publishBleStatus(const char* type, bool ok, const char* message) {
   doc["message"] = message;
   doc["deviceId"] = DEVICE_ID;
   doc["commissioned"] = deviceCommissioned;
-  doc["hardwareMode"] = HARDWARE_GPIO_ENABLED ? "enabled" : "network-only";
+  doc["hardwareMode"] = hardwareModeName();
   char payload[256];
   size_t length = serializeJson(doc, payload, sizeof(payload));
   provisioningStatus->setValue((uint8_t*)payload, length);
   provisioningStatus->notify();
 }
 
-void startBleProvisioning() {
-  if (bleProvisioningActive || deviceCommissioned) return;
+void startBleProvisioning(bool allowCommissioned) {
+  (void)allowCommissioned;
+  if (bleProvisioningActive) return;
 
   String deviceName = "ATEA-" + DEVICE_ID;
-  BLEDevice::init(deviceName.c_str());
-  provisioningServer = BLEDevice::createServer();
-  provisioningServer->setCallbacks(new ProvisioningServerCallbacks());
+  if (!bleProvisioningInitialized) {
+    BLEDevice::init(deviceName.c_str());
+    BLESecurity::setAuthenticationMode(true, false, true);
+    BLESecurity::setCapability(ESP_IO_CAP_NONE);
+    BLESecurity::setKeySize(16);
+    BLESecurity::setInitEncryptionKey();
+    BLESecurity::setRespEncryptionKey();
+    provisioningServer = BLEDevice::createServer();
+    provisioningServer->setCallbacks(new ProvisioningServerCallbacks());
 
-  BLEService* service = provisioningServer->createService(BLE_SERVICE_UUID);
-  BLECharacteristic* command = service->createCharacteristic(
-    BLE_COMMAND_UUID,
-    BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_WRITE_NR
-  );
-  command->setCallbacks(new ProvisioningCommandCallbacks());
+    BLEService* service = provisioningServer->createService(BLE_SERVICE_UUID);
+    BLECharacteristic* command = service->createCharacteristic(
+      BLE_COMMAND_UUID,
+      BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_WRITE_NR
+    );
+    command->setAccessPermissions(ESP_GATT_PERM_WRITE_ENCRYPTED);
+    command->setCallbacks(new ProvisioningCommandCallbacks());
 
-  provisioningStatus = service->createCharacteristic(
-    BLE_STATUS_UUID,
-    BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_NOTIFY
-  );
-  provisioningStatus->addDescriptor(new BLE2902());
-  service->start();
+    provisioningStatus = service->createCharacteristic(
+      BLE_STATUS_UUID,
+      BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_NOTIFY
+    );
+    provisioningStatus->setAccessPermissions(ESP_GATT_PERM_READ_ENCRYPTED);
+    service->start();
+
+    BLEAdvertising* advertising = BLEDevice::getAdvertising();
+    advertising->setName(deviceName);
+    advertising->addServiceUUID(BLE_SERVICE_UUID);
+    advertising->setScanResponse(true);
+    bleProvisioningInitialized = true;
+  }
 
   BLEAdvertising* advertising = BLEDevice::getAdvertising();
-  advertising->addServiceUUID(BLE_SERVICE_UUID);
-  advertising->setScanResponse(true);
   advertising->start();
   bleProvisioningActive = true;
-  publishBleStatus("ready", true, "Installer PIN required");
-  Serial.printf("✓ BLE commissioning available as %s\n", deviceName.c_str());
+  publishBleStatus("ready", true, "ATEA Bluetooth control channel available");
+  Serial.printf("✓ BLE available as %s (persistent advertising)\n", deviceName.c_str());
 }
 
 void stopBleProvisioning() {
   if (!bleProvisioningActive) return;
   BLEDevice::getAdvertising()->stop();
   bleProvisioningActive = false;
-  bleAuthenticated = false;
   Serial.println("✓ BLE commissioning locked");
+}
+
+bool validTopicSegment(const char* value) {
+  const size_t length = strlen(value);
+  if (length == 0 || length > 32) return false;
+  for (size_t i = 0; i < length; i++) {
+    const char c = value[i];
+    if (!isalnum((unsigned char)c) && c != '-' && c != '_') return false;
+  }
+  return true;
 }
 
 void handleBleCommand(const String& message) {
@@ -927,15 +1238,70 @@ void handleBleCommand(const String& message) {
   }
 
   const char* op = doc["op"] | "";
-  if (strcmp(op, "auth") == 0 || strcmp(op, "a") == 0) {
-    const char* pin = doc["p"] | "";
-    bleAuthenticated = setupPin.equals(pin) || String(INSTALLER_ACCESS_PIN).equals(pin);
-    publishBleStatus("auth", bleAuthenticated, bleAuthenticated ? "Installer unlocked" : "Incorrect installer PIN");
-    return;
-  }
-
-  if (!bleAuthenticated) {
-    publishBleStatus("error", false, "Authenticate with the installer PIN first");
+  if (strcmp(op, "test") == 0 || strcmp(op, "t") == 0) {
+    const char* command = doc["cmd"] | "";
+    const int zoneNumber = doc["zone"] | 1;
+    if (zoneNumber < 1 || zoneNumber > MAX_ZONES || !zoneControlEnabled(zoneNumber - 1)) {
+      publishBleStatus("test", false, "Invalid or disabled test zone");
+      return;
+    }
+    const int zoneIdx = zoneNumber - 1;
+    if (strcmp(command, "stop") == 0) {
+      stopZone(zoneIdx);
+      publishBleStatus("test", true, "Actuator stopped");
+      return;
+    }
+    if (strcmp(command, "calibrate") == 0) {
+      const char* point = doc["point"] | "";
+      stopZone(zoneIdx);
+      if (strcmp(point, "open") == 0) {
+        zones[zoneIdx].openLimit = 85.0f;
+        zones[zoneIdx].angleDeg = zones[zoneIdx].openLimit;
+        if (travelCalibrationStart[zoneIdx] != 0) {
+          const unsigned long measured = millis() - travelCalibrationStart[zoneIdx];
+          if (measured >= PROTOTYPE_JOG_MS && measured <= ACTUATOR_RUNTIME_MS * 2UL) {
+            zones[zoneIdx].timedTravelMs = measured;
+            Serial.printf("  Zone %d full travel measured: %lu ms\n", zoneIdx + 1, measured);
+          }
+          travelCalibrationStart[zoneIdx] = 0;
+        }
+      } else if (strcmp(point, "close") == 0) {
+        zones[zoneIdx].closeLimit = 0.0f;
+        zones[zoneIdx].angleDeg = zones[zoneIdx].closeLimit;
+        travelCalibrationPending[zoneIdx] = true;
+        travelCalibrationStart[zoneIdx] = 0;
+      } else {
+        publishBleStatus("test", false, "Calibration point must be open or close");
+        return;
+      }
+      saveState();
+      if (strcmp(point, "open") == 0 && zones[zoneIdx].timedTravelMs != ACTUATOR_RUNTIME_MS) {
+        char message[80];
+        snprintf(message, sizeof(message), "100%% endpoint saved; travel %lus", zones[zoneIdx].timedTravelMs / 1000UL);
+        publishBleStatus("test", true, message);
+      } else {
+        publishBleStatus("test", true, strcmp(point, "open") == 0 ? "100% endpoint saved" : "0% endpoint saved");
+      }
+      return;
+    }
+    if (strcmp(command, "led") == 0) {
+      sys.ledOn = doc["on"] | false;
+      if (PROTOTYPE_HBRIDGE && !wallLightStable) sys.ledOn = false;
+      sys.brightness = constrain(doc["brightness"] | 153, 0, 255);
+      if (doc.containsKey("r")) sys.ledR = constrain(doc["r"].as<int>(), 0, 255);
+      if (doc.containsKey("g")) sys.ledG = constrain(doc["g"].as<int>(), 0, 255);
+      if (doc.containsKey("b")) sys.ledB = constrain(doc["b"].as<int>(), 0, 255);
+      applyLED(-1);
+      publishBleStatus("test", true, sys.ledOn ? "Lights on" : "Lights off");
+      return;
+    }
+    if (strcmp(command, "louver") == 0) {
+      const bool openCommand = doc["open"] | false;
+      moveZoneTo(zoneIdx, openCommand ? zones[zoneIdx].openLimit : zones[zoneIdx].closeLimit);
+      publishBleStatus("test", true, openCommand ? "Actuator opening" : "Actuator closing");
+      return;
+    }
+    publishBleStatus("test", false, "Unsupported actuator test command");
     return;
   }
 
@@ -943,6 +1309,8 @@ void handleBleCommand(const String& message) {
     uint8_t zonesMask = doc["z"] | 0;
     sys.windSensorEnabled = doc["w"] | false;
     sys.rainSensorEnabled = doc["r"] | false;
+    if (doc.containsKey("wt")) sys.windThreshold = constrain(doc["wt"].as<float>(), 20.0f, 80.0f);
+    if (doc.containsKey("wr")) sys.windReliefAngle = constrain(doc["wr"].as<float>(), 50.0f, 85.0f);
     sys.heaterInstalled = doc["h"] | false;
     const bool legacyLighting = doc["l"] | false;
     sys.warmWhiteInstalled = doc.containsKey("ww") ? doc["ww"].as<bool>() : legacyLighting;
@@ -963,6 +1331,10 @@ void handleBleCommand(const String& message) {
 
     if (strlen(ssid) == 0 || strlen(ssid) > 32 || strlen(password) > 63) {
       publishBleStatus("wifi", false, "Invalid Wi-Fi name or password length");
+      return;
+    }
+    if (!validTopicSegment(tenantId) || !validTopicSegment(userId) || !validTopicSegment(deviceId)) {
+      publishBleStatus("wifi", false, "Invalid installation identity");
       return;
     }
 
@@ -989,8 +1361,6 @@ void handleBleCommand(const String& message) {
     prefs.end();
     deviceCommissioned = true;
     publishBleStatus("handoff", true, "Commissioning complete");
-    delay(250);
-    stopBleProvisioning();
     return;
   }
 
@@ -1008,35 +1378,55 @@ void handleBleCommand(const String& message) {
 
 void connectWiFi() {
   prefs.begin("atea", true);
-  bool hasProvisionedWiFi = prefs.isKey("wifi_ssid");
-  String ssid = prefs.getString("wifi_ssid", DEFAULT_WIFI_SSID);
-  String pass = prefs.getString("wifi_pass",  DEFAULT_WIFI_PASS);
+  wifiConfigured = prefs.isKey("wifi_ssid");
+  provisionedWifiSsid = prefs.getString("wifi_ssid", DEFAULT_WIFI_SSID);
+  provisionedWifiPass = prefs.getString("wifi_pass",  DEFAULT_WIFI_PASS);
   DEVICE_ID   = prefs.getString("device_id",  DEFAULT_DEVICE_ID);
   String tenId= prefs.getString("tenant_id",  "t1");
   String usrId= prefs.getString("user_id",    "u1");
   prefs.end();
 
-  TOPIC_CMD    = "atea/" + tenId + "/" + usrId + "/cmd";
-  TOPIC_STATE  = "atea/" + tenId + "/" + usrId + "/state";
-  TOPIC_SENSOR = "atea/" + tenId + "/" + usrId + "/sensors";
+  const String topicBase = "atea/" + tenId + "/" + usrId + "/" + DEVICE_ID;
+  TOPIC_CMD    = topicBase + "/cmd";
+  TOPIC_STATE  = topicBase + "/state";
+  TOPIC_SENSOR = topicBase + "/sensors";
 
-  if (!hasProvisionedWiFi) {
+  if (!wifiConfigured) {
     Serial.println("WiFi not provisioned — waiting for installer over BLE");
     return;
   }
 
-  Serial.printf("WiFi → %s\n", ssid.c_str());
-  WiFi.begin(ssid.c_str(), pass.c_str());
+  WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
+  // Auckland local time, including NZ daylight saving changes.
+  configTzTime("NZST-12NZDT,M9.5.0,M4.1.0/3", "pool.ntp.org", "time.nist.gov");
+  Serial.printf("WiFi connecting → %s\n", provisionedWifiSsid.c_str());
+  WiFi.begin(provisionedWifiSsid.c_str(), provisionedWifiPass.c_str());
+  lastWiFiRetry = millis();
+  wifiDisconnectedSince = lastWiFiRetry;
+}
 
-  int tries = 0;
-  while (WiFi.status() != WL_CONNECTED && tries++ < 20) {
-    delay(500); Serial.print(".");
-  }
+void maintainWiFi(unsigned long now) {
+  if (!wifiConfigured) return;
 
   if (WiFi.status() == WL_CONNECTED) {
-    Serial.printf("\n✓ WiFi: %s\n", WiFi.localIP().toString().c_str());
-  } else {
-    Serial.println("\n✗ WiFi failed — will retry");
+    if (wifiDisconnectedSince != 0) {
+      Serial.printf("WiFi connected: %s\n", WiFi.localIP().toString().c_str());
+    }
+    wifiDisconnectedSince = 0;
+    return;
+  }
+
+  if (wifiDisconnectedSince == 0) wifiDisconnectedSince = now;
+  if (now - lastWiFiRetry >= WIFI_RETRY_MS) {
+    lastWiFiRetry = now;
+    Serial.println("WiFi offline; retrying configured network");
+    WiFi.begin(provisionedWifiSsid.c_str(), provisionedWifiPass.c_str());
+  }
+
+  if (deviceCommissioned && !bleProvisioningActive && now - wifiDisconnectedSince >= WIFI_BLE_RECOVERY_MS) {
+    Serial.println("WiFi recovery timeout; reopening PIN-protected BLE commissioning");
+    startBleProvisioning(true);
   }
 }
 
@@ -1094,11 +1484,101 @@ void loadConfig() {
     snprintf(key, 20, "z%d_ang", i); zones[i].angleDeg  = prefs.getFloat(key, 0);
     snprintf(key, 20, "z%d_opl", i); zones[i].openLimit = prefs.getFloat(key, 85);
     snprintf(key, 20, "z%d_cll", i); zones[i].closeLimit= prefs.getFloat(key, 0);
+    snprintf(key, 20, "z%d_tms", i); zones[i].timedTravelMs = max((unsigned long)PROTOTYPE_JOG_MS, prefs.getULong(key, ACTUATOR_RUNTIME_MS));
     snprintf(key, 20, "z%d_fmn", i); zones[i].feedbackMin= prefs.getInt(key, 200);
     snprintf(key, 20, "z%d_fmx", i); zones[i].feedbackMax= prefs.getInt(key, 3700);
   }
   prefs.end();
   Serial.println("✓ Config loaded from NVS");
+}
+
+void loadSchedules() {
+  prefs.begin("atea_sched", true);
+  for (int i = 0; i < MAX_SCHEDULES; i++) {
+    char key[8];
+    snprintf(key, sizeof(key), "s%d", i);
+    schedules[i] = ScheduleEntry{};
+    if (prefs.getBytesLength(key) == sizeof(ScheduleEntry)) {
+      prefs.getBytes(key, &schedules[i], sizeof(ScheduleEntry));
+    }
+    schedules[i].lastRunKey = 0;
+  }
+  prefs.end();
+  Serial.println("✓ Controller schedules loaded");
+}
+
+void saveSchedules() {
+  prefs.begin("atea_sched", false);
+  for (int i = 0; i < MAX_SCHEDULES; i++) {
+    char key[8];
+    snprintf(key, sizeof(key), "s%d", i);
+    ScheduleEntry stored = schedules[i];
+    stored.lastRunKey = 0;
+    prefs.putBytes(key, &stored, sizeof(ScheduleEntry));
+  }
+  prefs.end();
+}
+
+void handleScheduleCommand(JsonDocument& doc) {
+  const int id = doc["id"] | 0;
+  if (id < 1 || id > MAX_SCHEDULES) {
+    Serial.println("  Schedule rejected: id must be 1-8");
+    return;
+  }
+  ScheduleEntry& entry = schedules[id - 1];
+  const char* action = doc["action"] | "";
+  if (strcmp(action, "clear") == 0) {
+    entry = ScheduleEntry{};
+    saveSchedules();
+    Serial.printf("  Schedule %d cleared\n", id);
+  } else if (strcmp(action, "set") == 0) {
+    const int hour = doc["hour"] | -1;
+    const int minute = doc["minute"] | -1;
+    const int daysMask = doc["daysMask"] | 0;
+    const char* sceneId = doc["sceneId"] | "sunrise";
+    if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || daysMask < 0 || daysMask > 127 || strlen(sceneId) >= sizeof(entry.sceneId)) {
+      Serial.println("  Schedule rejected: invalid time, days, or scene");
+      return;
+    }
+    entry.on = doc["on"] | false;
+    entry.hour = hour;
+    entry.minute = minute;
+    entry.daysMask = daysMask;
+    snprintf(entry.sceneId, sizeof(entry.sceneId), "%s", sceneId);
+    entry.lastRunKey = 0;
+    saveSchedules();
+    Serial.printf("  Schedule %d saved: %s %02d:%02d mask=%u scene=%s\n", id, entry.on ? "ON" : "OFF", entry.hour, entry.minute, entry.daysMask, entry.sceneId);
+  } else {
+    Serial.println("  Schedule rejected: action must be set or clear");
+    return;
+  }
+  stateChanged = true;
+}
+
+void runSchedules() {
+  // Once NTP has set the clock, schedules continue through a temporary
+  // Wi-Fi/MQTT outage using the ESP32 system clock.
+  if (!clockConfigured && WiFi.status() != WL_CONNECTED) return;
+  struct tm localNow;
+  if (!getLocalTime(&localNow, 10)) return;
+  clockConfigured = localNow.tm_year >= 124;
+  if (!clockConfigured) return;
+
+  const int minuteKey = localNow.tm_yday * 1440 + localNow.tm_hour * 60 + localNow.tm_min;
+  if (minuteKey == lastScheduleMinute) return;
+  lastScheduleMinute = minuteKey;
+
+  const uint32_t runKey = (uint32_t)(localNow.tm_year + 1900) * 1000000UL +
+    (uint32_t)(localNow.tm_yday + 1) * 10000UL + localNow.tm_hour * 100UL + localNow.tm_min;
+  for (int i = 0; i < MAX_SCHEDULES; i++) {
+    ScheduleEntry& entry = schedules[i];
+    if (!entry.on || entry.daysMask == 0 || !(entry.daysMask & (1U << localNow.tm_wday)) ||
+        entry.hour != localNow.tm_hour || entry.minute != localNow.tm_min || entry.lastRunKey == runKey) continue;
+    entry.lastRunKey = runKey;
+    Serial.printf("  Schedule %d firing: %s\n", i + 1, entry.sceneId);
+    applyScene(entry.sceneId);
+    stateChanged = true;
+  }
 }
 
 void saveState() {
@@ -1116,12 +1596,15 @@ void saveState() {
   prefs.putBool("rgb_inst",sys.rgbLightingInstalled);
   prefs.putBool("rain_en",sys.rainSensorEnabled);
   prefs.putBool("wind_en",sys.windSensorEnabled);
+  prefs.putFloat("wind_thr",sys.windThreshold);
+  prefs.putFloat("wind_rel",sys.windReliefAngle);
   prefs.putBool("auto_rain",sys.autoCloseRain);
   prefs.putBool("zones_lock",sys.zonesLocked);
   for (int i = 0; i < MAX_ZONES; i++) {
     char key[20];
     snprintf(key, 20, "z%d_en", i);  prefs.putBool(key, zones[i].enabled);
     snprintf(key, 20, "z%d_ang", i); prefs.putFloat(key, zones[i].angleDeg);
+    snprintf(key, 20, "z%d_tms", i); prefs.putULong(key, zones[i].timedTravelMs);
   }
   prefs.end();
 }
@@ -1136,10 +1619,6 @@ void checkSerialProvisioning() {
   if (!Serial.available()) return;
   String line = Serial.readStringUntil('\n');
   line.trim();
-  if (line == "SHOW_SETUP_PIN") {
-    Serial.printf("SETUP PIN: %s\n", setupPin.c_str());
-    return;
-  }
   if (line == "ENABLE_BLE") {
     prefs.begin("atea", false);
     prefs.putBool("commissioned", false);
@@ -1165,6 +1644,12 @@ void checkSerialProvisioning() {
     Serial.println("✗ Provisioning failed — expected tenant:user:device:ssid:password");
     return;
   }
+  if (!validTopicSegment(fields[0].c_str()) || !validTopicSegment(fields[1].c_str()) ||
+      !validTopicSegment(fields[2].c_str()) || fields[3].length() == 0 ||
+      fields[3].length() > 32 || fields[4].length() > 63) {
+    Serial.println("✗ Provisioning failed — invalid identity or Wi-Fi field length");
+    return;
+  }
 
   prefs.begin("atea", false);
   prefs.putString("tenant_id", fields[0]);
@@ -1172,6 +1657,7 @@ void checkSerialProvisioning() {
   prefs.putString("device_id", fields[2]);
   prefs.putString("wifi_ssid", fields[3]);
   prefs.putString("wifi_pass", fields[4]);
+  prefs.putBool("commissioned", false);
   prefs.end();
 
   Serial.println("✓ Provisioned — restarting in 2s");
@@ -1187,7 +1673,7 @@ void performOTA(const char* url) {
   Serial.printf("OTA: %s\n", url);
   // Stop all actuators before OTA
   for (int i = 0; i < MAX_ZONES; i++) stopZone(i);
-  if (HARDWARE_GPIO_ENABLED) digitalWrite(PIN_HEATER_RELAY, HIGH);  // Heater off
+  if (FULL_HARDWARE_GPIO_ENABLED) digitalWrite(PIN_HEATER_RELAY, HIGH);  // Heater off
   applyLED(-1);  // LEDs off
   // TODO: Implement with ESP32 HTTPUpdate library
   // #include <HTTPUpdate.h>
@@ -1197,20 +1683,75 @@ void performOTA(const char* url) {
 }
 
 // ── Utilities ──────────────────────────────────────────────────
-void IRAM_ATTR windISR() { sensors.windPulses++; }
+void windISR() {
+  const unsigned long pulses = sensors.windPulses;
+  sensors.windPulses = pulses + 1;
+}
+
+void prototypeMotorTimerCallback(TimerHandle_t) {
+  const int idx = prototypeTimerZone;
+  if (!PROTOTYPE_HBRIDGE || idx < 0 || idx >= MAX_ZONES) return;
+  if (prototypeTimerZone != idx || !zones[idx].moving) return;
+  ledcWriteChannel(HC160_ACTUATOR_PWM_CHANNEL, 0);
+  digitalWrite(RELAY_EXTEND[idx], LOW);
+  digitalWrite(RELAY_RETRACT[idx], LOW);
+  zones[idx].moving = false;
+  zones[idx].direction = 0;
+  prototypeTimerZone = -1;
+  stateChanged = true;
+  Serial.printf("  Zone %d STOPPED by independent C6 safety timer\n", idx + 1);
+}
+
+void initMotorOutputsSafe() {
+  if (!HARDWARE_GPIO_ENABLED) return;
+  for (int i = 0; i < MAX_ZONES; i++) {
+    if (!zoneHardwareMapped(i)) continue;
+    // Configure direction pins before writing their inactive level.
+    pinMode(RELAY_EXTEND[i], OUTPUT);
+    pinMode(RELAY_RETRACT[i], OUTPUT);
+    digitalWrite(RELAY_EXTEND[i], LOW);
+    digitalWrite(RELAY_RETRACT[i], LOW);
+  }
+  if (PROTOTYPE_HBRIDGE) {
+    // HC-160A direction inputs and PWM start inactive during reset/boot.
+    pinMode(PROTOTYPE_ACTUATOR_PWM, OUTPUT);
+    pinMode(BENCH_LIGHT_PWM_1, OUTPUT);
+    pinMode(BENCH_LIGHT_PWM_2, OUTPUT);
+    digitalWrite(BENCH_LIGHT_PWM_1, LOW);
+    digitalWrite(BENCH_LIGHT_PWM_2, LOW);
+    ledcAttachChannel(PROTOTYPE_ACTUATOR_PWM, HC160_PWM_FREQ, HC160_PWM_RESOLUTION, HC160_ACTUATOR_PWM_CHANNEL);
+    ledcAttachChannel(BENCH_LIGHT_PWM_1, PWM_FREQ, PWM_RESOLUTION, DEMO_LIGHT_PWM_CHANNEL_1);
+    ledcAttachChannel(BENCH_LIGHT_PWM_2, PWM_FREQ, PWM_RESOLUTION, DEMO_LIGHT_PWM_CHANNEL_2);
+    ledcWriteChannel(HC160_ACTUATOR_PWM_CHANNEL, 0);
+    ledcWriteChannel(DEMO_LIGHT_PWM_CHANNEL_1, 0);
+    ledcWriteChannel(DEMO_LIGHT_PWM_CHANNEL_2, 0);
+  }
+}
 
 void initGPIO() {
   for (int i = 0; i < MAX_ZONES; i++) {
-    if (!zones[i].enabled) continue;
-    pinMode(RELAY_EXTEND[i],  OUTPUT); digitalWrite(RELAY_EXTEND[i],  LOW);
-    pinMode(RELAY_RETRACT[i], OUTPUT); digitalWrite(RELAY_RETRACT[i], LOW);
-    pinMode(ADC_FEEDBACK[i],  INPUT);
+    if (!zoneControlEnabled(i)) continue;
+    if (MOTOR_FEEDBACK_ENABLED) pinMode(ADC_FEEDBACK[i], INPUT);
   }
-  if (sys.heaterInstalled) {
+  if (FULL_HARDWARE_GPIO_ENABLED && sys.heaterInstalled) {
     pinMode(PIN_HEATER_RELAY, OUTPUT); digitalWrite(PIN_HEATER_RELAY, HIGH);
   }
-  if (sys.rainSensorEnabled) pinMode(PIN_RAIN_SENSOR, INPUT);
+  if (FULL_HARDWARE_GPIO_ENABLED && sys.rainSensorEnabled) pinMode(PIN_RAIN_SENSOR, INPUT);
   pinMode(PIN_STATUS_LED,   OUTPUT);
+  if (PROTOTYPE_HBRIDGE) {
+    pinMode(WALL_OPEN_PIN, INPUT_PULLUP);
+    pinMode(WALL_CLOSE_PIN, INPUT_PULLUP);
+    pinMode(WALL_LIGHT_PIN, INPUT_PULLUP);
+    wallOpenStable = digitalRead(WALL_OPEN_PIN) == LOW;
+    wallCloseStable = digitalRead(WALL_CLOSE_PIN) == LOW;
+    wallLightStable = digitalRead(WALL_LIGHT_PIN) == LOW;
+    wallOpenCandidate = wallOpenStable;
+    wallCloseCandidate = wallCloseStable;
+    wallLightCandidate = wallLightStable;
+    wallCandidateSince = millis();
+    sys.ledOn = wallLightStable;
+    Serial.printf("✓ Wall controls enabled: OPEN=D3/GPIO21, CLOSE=D4/GPIO22, LIGHT=D1/GPIO1, active LOW\n");
+  }
   Serial.println("✓ GPIO initialised");
 }
 

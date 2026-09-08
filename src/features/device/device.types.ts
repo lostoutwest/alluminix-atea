@@ -11,7 +11,9 @@ export interface DeviceZoneState {
   open: boolean;
   angle: number;
   moving: boolean;
-  feedback: number;
+  feedback?: number | null;
+  feedbackAvailable?: boolean;
+  direction?: -1 | 0 | 1;
 }
 
 export interface DeviceState {
@@ -19,6 +21,7 @@ export interface DeviceState {
   connectionError?: string;
   deviceId?: string;
   firmware?: string;
+  hardwareMode?: "full" | "prototype-hbridge" | "network-only";
   ledOn?: boolean;
   brightness?: number;
   ledR?: number;
@@ -45,6 +48,7 @@ export type DeviceCommand =
   | { cmd: "autoClose"; enabled: boolean }
   | { cmd: "zonesLocked"; locked: boolean }
   | { cmd: "stop"; zone?: number }
+  | { cmd: "schedule"; action: "set" | "clear"; id: number; on?: boolean; hour?: number; minute?: number; daysMask?: number; sceneId?: string }
   | { cmd: "ping" };
 
 export type DeviceStateListener = (state: DeviceState) => void;

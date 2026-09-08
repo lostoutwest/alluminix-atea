@@ -332,8 +332,13 @@
 .atea-splash__video.is-ending { opacity: 0; }
 
 .atea-installer-shell {
+  -webkit-overflow-scrolling: touch;
+  height: 100dvh;
   min-height: 100dvh !important;
   overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  touch-action: pan-y;
   width: 100%;
 }
 

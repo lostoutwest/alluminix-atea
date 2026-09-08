@@ -416,9 +416,10 @@ function HomeownerApp({tenant, userName, onLogout}) {
     if(deviceState.activeScene)setAS(deviceState.activeScene);
   },[deviceState,locked,zone]);
 
-  const animateTo = useCallback((target)=>{
+  const animateTo = useCallback((target,sendCommand=true)=>{
     const safeTarget=Math.max(0,Math.min(85,target));
-    sendDeviceCommand({cmd:"louver",zone:locked?undefined:zone+1,open:safeTarget>0,angle:safeTarget});
+    if(sendCommand&&deviceState.hardwareMode==="prototype-hbridge"&&safeTarget>1&&safeTarget<84){notify("C6 bench mode supports OPEN, CLOSE and STOP only");return;}
+    if(sendCommand)sendDeviceCommand({cmd:"louver",zone:locked?undefined:zone+1,open:safeTarget>0,angle:safeTarget});
     if(moveTimerRef.current)clearInterval(moveTimerRef.current);
     const start=lastARef.current,diff=safeTarget-start;
     if(diff===0) return;
@@ -430,7 +431,7 @@ function HomeownerApp({tenant, userName, onLogout}) {
       if(i>=steps){clearInterval(iv);moveTimerRef.current=null;setMoving(false);}
     },14);
     moveTimerRef.current=iv;
-  },[locked,sendDeviceCommand,zone]);
+  },[deviceState.hardwareMode,locked,notify,sendDeviceCommand,zone]);
 
   const stopMovement=useCallback(()=>{
     if(moveTimerRef.current){clearInterval(moveTimerRef.current);moveTimerRef.current=null;}
@@ -448,7 +449,7 @@ function HomeownerApp({tenant, userName, onLogout}) {
   const setHeaterTarget=(next)=>{setHTemp(next);sendDeviceCommand({cmd:"heater",on:heaterOn,target:next});};
   const setZonesLocked=(next)=>{setLocked(next);sendDeviceCommand({cmd:"zonesLocked",locked:next});};
   const setWeatherResponse=(next)=>{setWA(next);sendDeviceCommand({cmd:"autoClose",enabled:next});};
-  const applyScene=(sc)=>{animateTo(sc.angle);setBri(sc.bri);setHOn(sc.heaterOn);setAS(sc.id);sendDeviceCommand({cmd:"scene",sceneId:sc.id});notify(`${sc.name} activated`);};
+  const applyScene=(sc)=>{if(deviceState.hardwareMode==="prototype-hbridge"&&sc.angle>1&&sc.angle<84){notify("That scene needs position feedback and is disabled in bench mode");return;}animateTo(sc.angle,false);setBri(sc.bri);setHOn(sc.heaterOn);setAS(sc.id);sendDeviceCommand({cmd:"scene",sceneId:sc.id});notify(`${sc.name} activated`);};
 
   const loadAudioFile=useCallback((file)=>{
     if(!file)return;
@@ -563,7 +564,8 @@ function HomeownerApp({tenant, userName, onLogout}) {
       {screen==="home"&&(
         <HomeScreen angle={angle} pct={pct} moving={moving} animateTo={animateTo} stopMovement={stopMovement}
           zone={zone} setZone={setZone} locked={locked} setLocked={setZonesLocked} weather={liveWeather} notify={notify}
-          deviceState={deviceState} retryDevice={retryDevice} setAS={setAS}/>
+          deviceState={deviceState} retryDevice={retryDevice} setAS={setAS}
+          prototypeHBridge={deviceState.hardwareMode==="prototype-hbridge"}/>
       )}
       {screen==="accessories"&&<AccessoriesScreen ledOn={ledOn} setLedOn={setLighting} brightness={brightness} setBri={setBrightness}
         ledColor={ledColor} previewLedColor={setLedColor} setLedColor={setLedColour} heaterOn={heaterOn} setHOn={setHeating}
@@ -591,17 +593,24 @@ function HomeownerApp({tenant, userName, onLogout}) {
 // ═══════════════════════════════════════════════════════════
 //  HOME SCREEN
 // ═══════════════════════════════════════════════════════════
-function HomeScreen({angle,pct,moving,animateTo,stopMovement,zone,setZone,locked,setLocked,weather,notify,setAS,deviceState,retryDevice}) {
+function HomeScreen({angle,pct,moving,animateTo,stopMovement,zone,setZone,locked,setLocked,weather,notify,setAS,deviceState,retryDevice,prototypeHBridge}) {
   const [weatherView,setWeatherView]=useState(0);
   const [dialAngle,setDialAngle]=useState(angle);
   const [dialPending,setDialPending]=useState(false);
   const dialRef=useRef(angle);
   useEffect(()=>{const timer=window.setInterval(()=>setWeatherView(value=>(value+1)%3),4200);return()=>window.clearInterval(timer);},[]);
   useEffect(()=>{if(!dialPending){setDialAngle(angle);dialRef.current=angle;}},[angle,dialPending]);
-  const chooseDialAngle=value=>{setDialAngle(value);dialRef.current=value;setDialPending(true);};
+  const chooseDialAngle=value=>{
+    const next=prototypeHBridge?(value>=42?85:0):value;
+    setDialAngle(next);dialRef.current=next;setDialPending(true);
+  };
   const beginJog=(target,label)=>{setDialPending(false);setAS(null);animateTo(target);notify(`Hold to ${label.toLowerCase()} · release to stop`);};
   const endJog=()=>stopMovement();
-  const setPosition=()=>{setDialPending(false);setAS(null);animateTo(dialAngle);notify(`Setting position to ${Math.round((dialAngle/85)*100)}%`);};
+  const setPosition=()=>{
+    const target=prototypeHBridge?(dialAngle>=42?85:0):dialAngle;
+    setDialPending(false);setAS(null);animateTo(target);
+    notify(prototypeHBridge?`Setting ${target===85?"OPEN":"CLOSED"}`:`Setting position to ${Math.round((target/85)*100)}%`);
+  };
   const dialPct=Math.round((dialAngle/85)*100);
   const weatherReports=[
     {icon:IconMapPin,text:weather.location||"Auckland"},
@@ -633,6 +642,7 @@ function HomeScreen({angle,pct,moving,animateTo,stopMovement,zone,setZone,locked
       <div style={{padding:"8px 24px 5px",display:"flex",justifyContent:"center"}}>
         <HapticDial size={252} angle={dialAngle} setAngle={chooseDialAngle} lastARef={dialRef} setAS={setAS} onCommit={()=>{}}/>
       </div>
+      {prototypeHBridge&&<div style={{padding:"0 24px 8px",textAlign:"center",fontSize:10,color:C.textDim}}>Bench mode · dial selects CLOSED or OPEN only</div>}
 
       {/* Action buttons */}
       <div style={{padding:"0 24px",display:"flex",gap:9,marginBottom:10}}>
@@ -1109,7 +1119,7 @@ function SettingsScreen({zones,angle,locked,setLocked,weatherAuto,setWA,sunriseM
 }
 
 // ═══════════════════════════════════════════════════════════
-//  INSTALLER APP  (condensed — PIN 1234)
+//  INSTALLER APP
 // ═══════════════════════════════════════════════════════════
 function InstallerApp({onBack}) {
   const [step,setStep]=useState(0);
@@ -1130,16 +1140,14 @@ function InstallerApp({onBack}) {
   const [bleState,setBleState]=useState({status:"idle"});
   const [rememberedDevice,setRememberedDevice]=useState(()=>bleProvisioningService.getRememberedDevice());
   const notify=useCallback((m)=>{setToast(m);setTimeout(()=>setToast(null),2800);},[]);
-  const installerAccessPin=import.meta.env.VITE_INSTALLER_ACCESS_PIN||"";
-
   useEffect(()=>mqttDeviceService.subscribe(setDeviceState),[]);
   useEffect(()=>bleProvisioningService.subscribe(setBleState),[]);
   const connectInstaller=async(deviceId)=>{
     setProvisioningBusy(true);
     try {
-      await bleProvisioningService.connect(installerAccessPin,deviceId);
+      await bleProvisioningService.connect(deviceId);
       setRememberedDevice(bleProvisioningService.getRememberedDevice());
-      notify("✓ Installer PIN accepted");
+      notify("✓ Control box connected");
     }
     catch(error){ notify(error instanceof Error?error.message:"Bluetooth connection failed"); }
     finally { setProvisioningBusy(false); }
@@ -1149,7 +1157,7 @@ function InstallerApp({onBack}) {
     catch(error){notify(error instanceof Error?error.message:"Bluetooth scan failed");}
   };
   const sendInstallerCommand=(command)=>void mqttDeviceService.send(command).catch((error)=>notify(error.message));
-  const bleStageOrder=["scanning","selected","connecting","authenticating"];
+  const bleStageOrder=["scanning","selected","connecting","verifying"];
   const visibleBleStage=bleState.status==="error"?bleState.failedStage:bleState.status;
   const bleStageIndex=bleStageOrder.indexOf(visibleBleStage);
   const bleBusy=bleStageIndex>=0&&bleState.status!=="error";
@@ -1159,14 +1167,17 @@ function InstallerApp({onBack}) {
     scanning:{title:"Scanning for ATEA device",detail:"Choose the nearby control box in the Bluetooth window."},
     selected:{title:"Device selected",detail:bleState.device?.name||"ATEA control box selected."},
     connecting:{title:"Connecting to control box",detail:"Opening the Bluetooth service and notifications."},
-    authenticating:{title:"Authenticating installer PIN",detail:"Waiting for the control box to approve this session."},
+    verifying:{title:"Verifying control box",detail:"Confirming the commissioning service is ready."},
     connected:{title:"Bluetooth connected",detail:bleState.device?.name||"Installer session is ready."},
     restarting:{title:"Control box restarting",detail:"Wi-Fi settings were saved."},
     error:{title:"Bluetooth connection failed",detail:bleState.error||"Try again or select another device."},
   };
   const bleCopy=bleStageCopy[bleState.status]||bleStageCopy.idle;
-  const canConnect=installerAccessPin.length===6&&!provisioningBusy&&!bleBusy;
+  const canConnect=!provisioningBusy&&!bleBusy;
   const wifiOk=deviceState.connection==="online";
+  const hardwareMode=bleState.lastMessage?.hardwareMode||deviceState.hardwareMode;
+  const prototypeHBridge=hardwareMode==="prototype-hbridge";
+  useEffect(()=>{if(prototypeHBridge)setZones(current=>current.map((item,index)=>index===0?item:{...item,on:false}));},[prototypeHBridge]);
 
   const STEPS=["Connect","Zones","Safety","Calibrate","Test","WiFi","Handoff"];
   const canNext=()=>{if(step===0)return bleConnected;if(step===5)return wifiOk;return true;};
@@ -1186,7 +1197,7 @@ function InstallerApp({onBack}) {
       setProvisioningBusy(true);
       try{
         const zonesMask=zones.reduce((mask,zone,index)=>zone.on?mask|(1<<index):mask,0);
-        const result=await bleProvisioningService.configureBlocks({zonesMask,wind:windOn,rain:true,heater:heaterOn,warmWhite:warmWhiteOn,rgb:rgbOn});
+        const result=await bleProvisioningService.configureBlocks({zonesMask,wind:windOn,rain:true,heater:heaterOn,warmWhite:warmWhiteOn,rgb:rgbOn,windThreshold:windThr,windReliefAngle:relief});
         notify(result.message);
       }catch(error){notify(error instanceof Error?error.message:"Could not save hardware blocks");return;}
       finally{setProvisioningBusy(false);}
@@ -1206,7 +1217,7 @@ function InstallerApp({onBack}) {
   const completeHandoff=async()=>{
     setProvisioningBusy(true);
     try{
-      if(bleState.status!=="connected") await bleProvisioningService.connect(installerAccessPin,rememberedDevice?.deviceId);
+      if(bleState.status!=="connected") await bleProvisioningService.connect(rememberedDevice?.deviceId);
       const result=await bleProvisioningService.handoff();
       notify(result.message);
       window.setTimeout(leaveInstaller,900);
@@ -1262,7 +1273,7 @@ function InstallerApp({onBack}) {
             </div>}
             {bleState.error&&<div style={{color:"#f87171",fontSize:10,lineHeight:1.5,marginTop:10}}>{bleState.error}</div>}
             {bleConnected&&<>
-              <InfoCard rows={[{l:"Device",v:bleState.lastMessage?.deviceId||bleState.device?.name||"ATEA ESP32",c:"#c4a87a"},{l:"Installer access",v:"✓ Verified",c:"#22c55e"},{l:"Transport",v:"Bluetooth Low Energy",c:"#0ea5e9"},{l:"Hardware",v:bleState.lastMessage?.hardwareMode==="network-only"?"Network-only safe mode":"GPIO enabled",c:bleState.lastMessage?.hardwareMode==="network-only"?"#f59e0b":"#22c55e"}]}/>
+              <InfoCard rows={[{l:"Device",v:bleState.lastMessage?.deviceId||bleState.device?.name||"ATEA ESP32",c:"#c4a87a"},{l:"Transport",v:"Encrypted Bluetooth LE",c:"#0ea5e9"},{l:"Hardware",v:hardwareMode==="prototype-hbridge"?"C6 H-bridge bench mode":hardwareMode==="full"?"Full roof I/O":"Network-only safe mode",c:hardwareMode==="network-only"?"#f59e0b":"#22c55e"}]}/>
               <button onClick={changeInstallerDevice} disabled={provisioningBusy} className="atea-installer-secondary-action">Change control box</button>
             </>}
           </div>
@@ -1278,7 +1289,7 @@ function InstallerApp({onBack}) {
                     <div style={{width:30,height:30,borderRadius:8,background:z.on?"#c4a87a18":"#1e293b",border:`1px solid ${z.on?"#c4a87a33":"#334155"}`,display:"flex",alignItems:"center",justifyContent:"center",color:z.on?"#c4a87a":C.textDim,fontSize:11,fontWeight:400}}>Z{i+1}</div>
                     <span style={{color:C.text,fontSize:13,fontWeight:400}}>{z.name}</span>
                   </div>
-                  <LuxTog on={z.on} onToggle={()=>setZones(zz=>zz.map((x,j)=>j===i?{...x,on:!x.on}:x))}/>
+                  {prototypeHBridge&&i>0?<span style={{fontSize:9,color:C.textDim}}>Unavailable in C6 bench mode</span>:<LuxTog on={z.on} onToggle={()=>setZones(zz=>zz.map((x,j)=>j===i?{...x,on:!x.on}:x))}/>} 
                 </div>
                 {z.on&&<input value={z.name} onChange={e=>setZones(zz=>zz.map((x,j)=>j===i?{...x,name:e.target.value}:x))} style={{...iSty,background:"#111110",border:`1px solid #2a2826`,color:C.text}}/>}
               </div>
@@ -1335,24 +1346,25 @@ function InstallerApp({onBack}) {
         {step===3&&(
           <div style={{animation:"fadeUp 0.3s ease"}}>
             <IH title="Calibration" sub="LINAK LA25 stroke limits · violet wire feedback"/>
-            <div style={{background:"#0d1420",border:"1px solid #c4a87a22",borderRadius:12,padding:"10px 14px",marginBottom:14,fontSize:11,color:C.textDim,lineHeight:1.6}}>Violet wire = 0–10V position feedback via voltage divider (10kΩ + 3.3kΩ). Full retract = 0V, full extend = 10V.</div>
-            {enabled.map((z,i)=>(
+            {prototypeHBridge?<div style={{background:"#1c1008",border:"1px solid #f59e0b44",borderRadius:12,padding:"14px",fontSize:11,color:"#fbbf24",lineHeight:1.7}}>C6 bench mode has no position-feedback input. Intermediate positions and automatic calibration are disabled; only short OPEN/CLOSE jogs are permitted.</div>:<>
+              <div style={{background:"#0d1420",border:"1px solid #c4a87a22",borderRadius:12,padding:"10px 14px",marginBottom:14,fontSize:11,color:C.textDim,lineHeight:1.6}}>Violet wire = 0–10V position feedback via voltage divider (10kΩ + 3.3kΩ). Full retract = 0V, full extend = 10V.</div>
+              {enabled.map((z,i)=>(
               <div key={i} style={{background:"#1a1917",border:"1px solid #c4a87a22",borderRadius:14,padding:"14px 16px",marginBottom:10}}>
                 <div style={{color:C.text,fontSize:13,fontWeight:400,marginBottom:12}}>{z.name}</div>
-                <ISli label="Close Limit" value={0} min={0} max={20} onChange={()=>{}} color="#60a5fa" unit="°"/>
-                <ISli label="Open Limit" value={85} min={60} max={90} onChange={()=>{}} color="#22c55e" unit="°"/>
                 <div style={{display:"flex",justifyContent:"space-between",background:"#0a0908",borderRadius:8,padding:"8px 10px",fontSize:10}}>
                   <span style={{color:C.textDim}}>Feedback</span>
-                  <span style={{color:"#a855f7"}}>{(1.2+i*0.4).toFixed(2)}V</span>
+                  <span style={{color:"#a855f7"}}>{Number.isFinite(deviceState.zones?.find(item=>item.index===i+1)?.feedback)?`${deviceState.zones.find(item=>item.index===i+1).feedback.toFixed(1)}°`:"Waiting for hardware"}</span>
                 </div>
               </div>
-            ))}
+              ))}
+            </>}
           </div>
         )}
         {/* Step 4 - Test */}
         {step===4&&(
           <div style={{animation:"fadeUp 0.3s ease"}}>
             <IH title="Actuator Test" sub="Test full travel — confirm before handoff"/>
+            {prototypeHBridge&&<div style={{background:"#1c1008",border:"1px solid #f59e0b44",borderRadius:12,padding:"12px",marginBottom:12,fontSize:10,color:"#fbbf24",lineHeight:1.6}}>Bench mode jogs for no more than 1.5 seconds. Keep the actuator disconnected until bridge direction and stop behaviour are confirmed; mark Pass only after observing the bridge safely.</div>}
             {enabled.map((z,i)=>{
               const r=testResults[i];
               return(
@@ -1365,9 +1377,10 @@ function InstallerApp({onBack}) {
                     <span style={{color:r==="pass"?"#22c55e":r==="running"?"#c4a87a":C.textDim,fontSize:11}}>{r==="pass"?"✓ Pass":r==="running"?"Testing…":"Untested"}</span>
                   </div>
                   <div style={{display:"flex",gap:6}}>
-                    <button onClick={()=>{const live=deviceState.zones?.find(item=>item.index===i+1);sendInstallerCommand({cmd:"ping"});setTests(p=>({...p,[i]:live&&Number.isFinite(live.feedback)?"pass":undefined}));notify(live?`${z.name} telemetry received`:`${z.name} has not reported telemetry`);}} style={{flex:2,background:r==="pass"?"#14532d22":"#111110",border:`1px solid ${r==="pass"?"#22c55e33":"#2a2826"}`,borderRadius:9,padding:"8px",color:r==="pass"?"#22c55e":C.textDim,fontSize:10,cursor:"pointer",fontFamily:"inherit"}}>{r==="pass"?"✓ Telemetry":"Check telemetry"}</button>
-                    <button onClick={()=>{sendInstallerCommand({cmd:"louver",zone:i+1,open:true,angle:85});notify(`${z.name} extending…`);}} style={{flex:1,background:"#111110",border:"1px solid #2a2826",borderRadius:9,padding:"8px",color:"#22d3ee",fontSize:10,cursor:"pointer",fontFamily:"inherit"}}>Extend</button>
-                    <button onClick={()=>{sendInstallerCommand({cmd:"louver",zone:i+1,open:false,angle:0});notify(`${z.name} retracting…`);}} style={{flex:1,background:"#111110",border:"1px solid #2a2826",borderRadius:9,padding:"8px",color:"#f87171",fontSize:10,cursor:"pointer",fontFamily:"inherit"}}>Retract</button>
+                    <button onClick={()=>{if(prototypeHBridge){setTests(p=>({...p,[i]:"pass"}));notify(`${z.name} marked as manually observed`);return;}const live=deviceState.zones?.find(item=>item.index===i+1);sendInstallerCommand({cmd:"ping"});setTests(p=>({...p,[i]:live?.feedbackAvailable&&Number.isFinite(live.feedback)?"pass":undefined}));notify(live?.feedbackAvailable?`${z.name} feedback received`:`${z.name} has not reported real feedback`);}} style={{flex:2,background:r==="pass"?"#14532d22":"#111110",border:`1px solid ${r==="pass"?"#22c55e33":"#2a2826"}`,borderRadius:9,padding:"8px",color:r==="pass"?"#22c55e":C.textDim,fontSize:10,cursor:"pointer",fontFamily:"inherit"}}>{r==="pass"?"✓ Pass":prototypeHBridge?"Mark observed pass":"Check feedback"}</button>
+                    <button onClick={()=>{sendInstallerCommand({cmd:"louver",zone:i+1,open:true,angle:85});notify(`${z.name} opening jog…`);}} style={{flex:1,background:"#111110",border:"1px solid #2a2826",borderRadius:9,padding:"8px",color:"#22d3ee",fontSize:10,cursor:"pointer",fontFamily:"inherit"}}>Open</button>
+                    <button onClick={()=>{sendInstallerCommand({cmd:"stop",zone:i+1});notify(`${z.name} stopped`);}} style={{flex:1,background:"#2a1717",border:"1px solid #ef444455",borderRadius:9,padding:"8px",color:"#fca5a5",fontSize:10,cursor:"pointer",fontFamily:"inherit"}}>STOP</button>
+                    <button onClick={()=>{sendInstallerCommand({cmd:"louver",zone:i+1,open:false,angle:0});notify(`${z.name} closing jog…`);}} style={{flex:1,background:"#111110",border:"1px solid #2a2826",borderRadius:9,padding:"8px",color:"#f87171",fontSize:10,cursor:"pointer",fontFamily:"inherit"}}>Close</button>
                   </div>
                 </div>
               );

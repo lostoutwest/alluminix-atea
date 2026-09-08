@@ -68,7 +68,7 @@ class MqttDeviceService {
     const mqtt = (await import("mqtt")).default;
 
     this.connectPromise = new Promise<void>((resolve, reject) => {
-      const topicBase = `atea/${environment.tenantId}/${environment.userId}`;
+      const topicBase = `atea/${environment.tenantId}/${environment.userId}/${environment.deviceId}`;
       const client = mqtt.connect(environment.url!, {
         username: environment.username || undefined,
         password: environment.password || undefined,
@@ -137,6 +137,8 @@ class MqttDeviceService {
             status?: string;
           };
           const { device, status, ...stateUpdate } = update;
+          const messageDeviceId = stateUpdate.deviceId ?? device;
+          if (messageDeviceId && messageDeviceId !== environment.deviceId) return;
           if (this.deviceResponseTimeout !== null) {
             window.clearTimeout(this.deviceResponseTimeout);
             this.deviceResponseTimeout = null;
@@ -188,7 +190,7 @@ class MqttDeviceService {
     }
 
     const environment = readEnvironment();
-    const topic = `atea/${environment.tenantId}/${environment.userId}/cmd`;
+    const topic = `atea/${environment.tenantId}/${environment.userId}/${environment.deviceId}/cmd`;
 
     await new Promise<void>((resolve, reject) => {
       client.publish(topic, JSON.stringify(command), { qos: 1 }, (error) => {
