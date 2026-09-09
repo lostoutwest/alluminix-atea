@@ -3,6 +3,8 @@ name: Home Show Android Check
 on:
   push:
     branches: [codex/home-show-showcase]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 jobs:
