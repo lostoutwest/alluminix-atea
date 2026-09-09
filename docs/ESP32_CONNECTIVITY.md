@@ -59,7 +59,7 @@ Commands are JSON objects published to the command topic:
 
 Omit `zone` to target all enabled zones while they are locked. Angles are degrees from 0 to 85. LED brightness is an 8-bit value from 0 to 255.
 
-The explicitly armed XIAO ESP32-C6 H-bridge bench environment has no position feedback. It accepts only full OPEN, full CLOSE, and STOP, applies a separate 1.5-second one-shot cutoff, and ignores duplicate movement commands without extending that cutoff.
+The explicitly armed XIAO ESP32-C6 H-bridge environment has no position feedback. It uses installer-measured timed travel to estimate intermediate positions, accepts full OPEN, full CLOSE, STOP, and calibrated percentage targets, and keeps a safety cutoff as an emergency backstop.
 
 ## Presence and telemetry
 
@@ -71,16 +71,4 @@ Sensor messages contain rain, wind, RSSI, and device identity. State messages co
 
 Bench-test with actuator and heater power disconnected first. Verify relay polarity, limit/feedback calibration, emergency stop behavior, rain/wind arbitration, and MQTT disconnect behavior before connecting mains-powered heaters or full-size actuators.
 
-The normal `seeed_xiao_esp32c6` environment is network-only. `seeed_xiao_esp32c6_hbridge` is the demo target: D8/GPIO19 drives actuator direction A, D9/GPIO20 drives actuator direction B, and D10/GPIO18 supplies actuator PWM. The wall OPEN and CLOSE momentary inputs are D3/GPIO21 and D4/GPIO22 respectively, and the maintained wall LIGHTS switch is D1/GPIO1; all are wired to GND and internally pulled up. The two separate 24V LED PWM module inputs are D5/GPIO23 and D6/GPIO16. The firmware uses 15kHz actuator PWM, 1kHz LED PWM, debounces wall inputs, stops on release or conflicting inputs, makes the maintained LIGHTS switch authoritative for LED enable, and starts all outputs inactive. Confirm common ground, module input polarity, and external pull-downs before applying motor or LED power.
-
-## XIAO motor direction test
-
-`firmware/motor_direction_test` is a standalone Seeed XIAO ESP32-C6 HC-160A smoke test. It opens for two seconds, stops for two seconds, closes for two seconds, then repeats. It uses D8/D9 for actuator direction and D10 for 15kHz PWM.
-
-Build and upload it from that folder with:
-
-```text
-pio run --target upload
-```
-
-Connect the actuator to the capital `A/B` output pair. Confirm a shared ground and external pull-downs on the HC-160A direction/PWM inputs before applying motor power.
+The normal `seeed_xiao_esp32c6` environment is network-only. `seeed_xiao_esp32c6_hbridge` is the maintained demo/master target: D8/GPIO19 drives BTS7960 RPWM/open, D9/GPIO20 drives BTS7960 LPWM/close, and D10/GPIO18 is unused. The wall OPEN and CLOSE momentary inputs are D3/GPIO21 and D4/GPIO22 respectively, and the maintained wall LIGHTS switch is D1/GPIO1; all are wired to GND and internally pulled up. The two separate 24V LED PWM module inputs are D5/GPIO23 and D6/GPIO16. The firmware uses 15kHz actuator PWM, 1kHz LED PWM, debounces wall inputs, stops on release or conflicting inputs, makes the maintained LIGHTS switch authoritative for LED enable, and starts all outputs inactive. Confirm common ground, module input polarity, and external pull-downs before applying motor or LED power.

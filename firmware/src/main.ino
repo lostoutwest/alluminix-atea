@@ -127,14 +127,15 @@
 // firmware/secrets.example.h when setting up a fresh checkout.
 
 // ── GPIO MAP ───────────────────────────────────────────────────
-// Pins for the XIAO ESP32-C6 demo prototype. The actuator uses the capital
-// A/B pair on the HC-160A. The two 24V LED runs each use their own PWM input.
+// Pins for the XIAO ESP32-C6 demo prototype. The BTS7960 uses separate
+// RPWM/LPWM inputs; only one is driven at a time. The two 24V LED runs each
+// use their own PWM input.
 // Unused zones are deliberately unmapped so the legacy S3 pin map cannot leak
 // into the C6 build.
 #if defined(CONFIG_IDF_TARGET_ESP32C6)
-const int RELAY_EXTEND[MAX_ZONES]  = {D8, -1, -1, -1};  // D8 = GPIO19
-const int RELAY_RETRACT[MAX_ZONES] = {D9, -1, -1, -1};  // D9 = GPIO20
-const int PROTOTYPE_ACTUATOR_PWM   = D10;                // D10 = GPIO18 → HC-160A PWM
+const int RELAY_EXTEND[MAX_ZONES]  = {D8, -1, -1, -1};  // D8 = GPIO19 → BTS7960 RPWM
+const int RELAY_RETRACT[MAX_ZONES] = {D9, -1, -1, -1};  // D9 = GPIO20 → BTS7960 LPWM
+const int PROTOTYPE_ACTUATOR_PWM   = -1;
 const int WALL_OPEN_PIN             = D3;                 // D3 = GPIO21, switch to GND
 const int WALL_CLOSE_PIN            = D4;                 // D4 = GPIO22, switch to GND
 const int WALL_LIGHT_PIN            = D1;                 // D1 = GPIO1, maintained switch to GND
@@ -162,7 +163,8 @@ const int LED_PWM[MAX_ZONES]       = {5, 6, 7, 8};
 constexpr uint32_t HC160_PWM_FREQ = 15000;
 constexpr uint8_t HC160_PWM_RESOLUTION = 8;
 constexpr uint8_t HC160_PWM_MAX = 250; // HC-160A accepts 0–98% duty
-constexpr uint8_t HC160_ACTUATOR_PWM_CHANNEL = 4;
+constexpr uint8_t BTS7960_RPWM_CHANNEL = 4;
+constexpr uint8_t BTS7960_LPWM_CHANNEL = 7;
 constexpr uint8_t DEMO_LIGHT_PWM_CHANNEL_1 = 5;
 constexpr uint8_t DEMO_LIGHT_PWM_CHANNEL_2 = 6;
 
@@ -479,7 +481,7 @@ void setup() {
     }
     if (PROTOTYPE_HBRIDGE) {
       Serial.printf(
-        "XIAO C6 demo armed: actuator PWM=D10/GPIO18, OPEN=A/D8, CLOSE=B/D9, wall OPEN=D3/GPIO21, wall CLOSE=D4/GPIO22, wall LIGHT=D1/GPIO1, LED PWM1=D5/GPIO23, LED PWM2=D6/GPIO16, max pulse=%dms\n",
+        "XIAO C6 BTS7960 armed: RPWM=D8/GPIO19, LPWM=D9/GPIO20, D10 unused, wall OPEN=D3/GPIO21, wall CLOSE=D4/GPIO22, wall LIGHT=D1/GPIO1, LED PWM1=D5/GPIO23, LED PWM2=D6/GPIO16, max pulse=%dms\n",
         PROTOTYPE_JOG_MS
       );
     }
@@ -812,15 +814,14 @@ void moveZoneTo(int idx, float targetDeg) {
     }
     if (zones[idx].moving) stopZone(idx);
 
-    // Set HC-160A PWM to zero before changing either direction input.
-    ledcWriteChannel(HC160_ACTUATOR_PWM_CHANNEL, 0);
-    digitalWrite(RELAY_EXTEND[idx], LOW);
-    digitalWrite(RELAY_RETRACT[idx], LOW);
+    // Both BTS7960 PWM inputs must be zero before reversing direction.
+    ledcWriteChannel(BTS7960_RPWM_CHANNEL, 0);
+    ledcWriteChannel(BTS7960_LPWM_CHANNEL, 0);
     delay(50);
-    if (requestedDirection > 0) digitalWrite(RELAY_EXTEND[idx], HIGH);
-    else digitalWrite(RELAY_RETRACT[idx], HIGH);
-    delay(2);
-    ledcWriteChannel(HC160_ACTUATOR_PWM_CHANNEL, HC160_PWM_MAX);
+    ledcWriteChannel(
+      requestedDirection > 0 ? BTS7960_RPWM_CHANNEL : BTS7960_LPWM_CHANNEL,
+      HC160_PWM_MAX
+    );
 
     zones[idx].moving = true;
     zones[idx].direction = requestedDirection;
@@ -926,7 +927,10 @@ void stopZone(int idx) {
     zones[idx].targetAngle = zones[idx].angleDeg;
     zones[idx].isOpen = zones[idx].angleDeg > zones[idx].closeLimit + 1.0f;
   }
-  if (PROTOTYPE_HBRIDGE) ledcWriteChannel(HC160_ACTUATOR_PWM_CHANNEL, 0);
+  if (PROTOTYPE_HBRIDGE) {
+    ledcWriteChannel(BTS7960_RPWM_CHANNEL, 0);
+    ledcWriteChannel(BTS7960_LPWM_CHANNEL, 0);
+  }
   digitalWrite(RELAY_EXTEND[idx],  LOW);
   digitalWrite(RELAY_RETRACT[idx], LOW);
   if (PROTOTYPE_HBRIDGE && prototypeTimerZone == idx) prototypeTimerZone = -1;
@@ -1178,6 +1182,7 @@ void startBleProvisioning(bool allowCommissioned) {
     BLEDevice::init(deviceName.c_str());
     BLESecurity::setAuthenticationMode(true, false, true);
     BLESecurity::setCapability(ESP_IO_CAP_NONE);
+    BLESecurity::setPassKey(true, atoi(INSTALLER_ACCESS_PIN));
     BLESecurity::setKeySize(16);
     BLESecurity::setInitEncryptionKey();
     BLESecurity::setRespEncryptionKey();
@@ -1692,9 +1697,8 @@ void prototypeMotorTimerCallback(TimerHandle_t) {
   const int idx = prototypeTimerZone;
   if (!PROTOTYPE_HBRIDGE || idx < 0 || idx >= MAX_ZONES) return;
   if (prototypeTimerZone != idx || !zones[idx].moving) return;
-  ledcWriteChannel(HC160_ACTUATOR_PWM_CHANNEL, 0);
-  digitalWrite(RELAY_EXTEND[idx], LOW);
-  digitalWrite(RELAY_RETRACT[idx], LOW);
+  ledcWriteChannel(BTS7960_RPWM_CHANNEL, 0);
+  ledcWriteChannel(BTS7960_LPWM_CHANNEL, 0);
   zones[idx].moving = false;
   zones[idx].direction = 0;
   prototypeTimerZone = -1;
@@ -1713,16 +1717,17 @@ void initMotorOutputsSafe() {
     digitalWrite(RELAY_RETRACT[i], LOW);
   }
   if (PROTOTYPE_HBRIDGE) {
-    // HC-160A direction inputs and PWM start inactive during reset/boot.
-    pinMode(PROTOTYPE_ACTUATOR_PWM, OUTPUT);
+    // BTS7960 RPWM/LPWM inputs start inactive during reset/boot.
     pinMode(BENCH_LIGHT_PWM_1, OUTPUT);
     pinMode(BENCH_LIGHT_PWM_2, OUTPUT);
     digitalWrite(BENCH_LIGHT_PWM_1, LOW);
     digitalWrite(BENCH_LIGHT_PWM_2, LOW);
-    ledcAttachChannel(PROTOTYPE_ACTUATOR_PWM, HC160_PWM_FREQ, HC160_PWM_RESOLUTION, HC160_ACTUATOR_PWM_CHANNEL);
+    ledcAttachChannel(RELAY_EXTEND[0], HC160_PWM_FREQ, HC160_PWM_RESOLUTION, BTS7960_RPWM_CHANNEL);
+    ledcAttachChannel(RELAY_RETRACT[0], HC160_PWM_FREQ, HC160_PWM_RESOLUTION, BTS7960_LPWM_CHANNEL);
     ledcAttachChannel(BENCH_LIGHT_PWM_1, PWM_FREQ, PWM_RESOLUTION, DEMO_LIGHT_PWM_CHANNEL_1);
     ledcAttachChannel(BENCH_LIGHT_PWM_2, PWM_FREQ, PWM_RESOLUTION, DEMO_LIGHT_PWM_CHANNEL_2);
-    ledcWriteChannel(HC160_ACTUATOR_PWM_CHANNEL, 0);
+    ledcWriteChannel(BTS7960_RPWM_CHANNEL, 0);
+    ledcWriteChannel(BTS7960_LPWM_CHANNEL, 0);
     ledcWriteChannel(DEMO_LIGHT_PWM_CHANNEL_1, 0);
     ledcWriteChannel(DEMO_LIGHT_PWM_CHANNEL_2, 0);
   }

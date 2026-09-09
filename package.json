@@ -5,7 +5,11 @@
   "type": "module",
   "scripts": {
     "dev": "vite --mode android",
-    "build": "tsc -b && vite build --mode android",
+    "build": "rimraf dist && tsc -b && vite build --mode android",
+    "build:master": "rimraf dist && tsc -b && vite build --mode android",
+    "build:demo": "rimraf dist && tsc -b && vite build --mode demo",
+    "cap:sync:android": "npx.cmd cap sync android",
+    "cap:open:android": "npx.cmd cap open android",
     "lint": "oxlint",
     "preview": "vite preview"
   },

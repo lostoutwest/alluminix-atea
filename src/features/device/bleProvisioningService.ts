@@ -288,7 +288,7 @@ class BleProvisioningService {
 
   private async initialize() {
     if (this.initialized) return;
-    await BleClient.initialize({ androidNeverForLocation: false });
+    await BleClient.initialize({ androidNeverForLocation: true });
     this.initialized = true;
   }
 

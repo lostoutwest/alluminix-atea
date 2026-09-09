@@ -44,6 +44,7 @@ import { mqttDeviceService } from '@/features/device/mqttDeviceService';
 import { getCurrentUser, handleAuthCallbackUrl, isSupabaseConfigured, loadProfile, onAuthStateChange, registerAccount, sendPasswordReset, signInWithEmail, signInWithGoogle, signOut } from '@/features/auth/supabaseAuthService';
 import Logo from '@/shared/components/Logo';
 import './AteaAuth.css';
+import ShowcaseExperience from '@/features/showcase/ShowcaseExperience';
 
 const C = {
   bg:"#111110", surface:"#1a1917", surface2:"#222120",
@@ -52,6 +53,8 @@ const C = {
   stone:"#7a7068", text:"#f0ece4",
   textDim:"#6a6460", textMid:"#a09890",
 };
+
+const HOME_SHOW_DEMO = import.meta.env.MODE === "demo";
 
 // ── Demo tenant data (white-label per louver company) ─────
 const TENANTS = {
@@ -139,9 +142,9 @@ const BluetoothAudio = registerPlugin('BluetoothAudio');
 //  ROOT ROUTER
 // ═══════════════════════════════════════════════════════════
 export default function App() {
-  const [phase,setPhase]   = useState("login");   // login|splash|app|installer
+  const [phase,setPhase]   = useState(HOME_SHOW_DEMO ? "app" : "login");   // login|splash|app|installer
   const [tenant,setTenant] = useState(TENANTS.demo);
-  const [userName,setUN]   = useState("Sarah");
+  const [userName,setUN]   = useState(HOME_SHOW_DEMO ? "Home Show Guest" : "Sarah");
   const [authError,setAuthError] = useState("");
 
   const handleLogin = (result, legacyName) => {
@@ -155,6 +158,7 @@ export default function App() {
   };
 
   useEffect(()=>{
+    if(HOME_SHOW_DEMO)return;
     if(!isSupabaseConfigured)return;
     let active=true;
     const hydrate=async(user)=>{
@@ -184,8 +188,8 @@ export default function App() {
 
   if(phase==="login")     return <LoginScreen onLogin={handleLogin} onInstaller={()=>setPhase("installer")} authError={authError}/>;
   if(phase==="splash")    return <SplashScreen onComplete={()=>setPhase("app")}/>;
-  if(phase==="app")       return <HomeownerApp tenant={tenant} userName={userName} onLogout={()=>{void signOut();setPhase("login")}}/>;
-  if(phase==="installer") return <InstallerApp onBack={()=>{void signOut();setPhase("login")}}/>;
+  if(phase==="app")       return <HomeownerApp tenant={tenant} userName={userName} onLogout={()=>{if(HOME_SHOW_DEMO)setPhase("app");else{void signOut();setPhase("login");}}} onInstaller={()=>setPhase("installer")}/>;
+  if(phase==="installer") return <InstallerApp onBack={()=>{if(HOME_SHOW_DEMO)setPhase("app");else{void signOut();setPhase("login");}}}/>;
   return null;
 }
 
@@ -257,13 +261,6 @@ function LoginScreen({onLogin, onInstaller, authError=""}) {
     setLoading(true);
     if(!isSupabaseConfigured){setTimeout(()=>onLogin("demo", "Guest"),600);return;}
     try{const user=await signInWithGoogle();if(user){const profile=await loadProfile(user);onLogin({profile});}}catch(error){setErr(error instanceof Error?error.message:"Google sign-in failed.");}finally{setLoading(false);}
-  };
-  const continueAsGuest=()=>{
-    setErr("");
-    setLoading(true);
-    // Demo mode deliberately bypasses the unfinished account service. This
-    // keeps tomorrow's demo available even when Supabase anonymous auth is off.
-    window.setTimeout(()=>{ onLogin("demo", "Guest"); setLoading(false); },150);
   };
   const recoverPassword=async()=>{
     if(!email.trim()){setErr("Enter your email first.");return;}
@@ -373,7 +370,6 @@ function LoginScreen({onLogin, onInstaller, authError=""}) {
           <button className="atea-login__create" onClick={()=>{setMode(mode==="signin"?"register":"signin");setErr("");}} type="button">
             {mode==="signin"?"Create an account":"Already have an account? Sign in"}
           </button>
-          <button className="atea-login__create" disabled={loading} onClick={continueAsGuest} type="button">Continue as guest</button>
           <button className="atea-login__installer" onClick={()=>{setErr("");setShowInstallerGate(true);}} type="button">Installer mode</button>
         </form>
         </>}
@@ -420,7 +416,7 @@ function SplashScreen({onComplete}) {
 // ═══════════════════════════════════════════════════════════
 //  HOMEOWNER APP
 // ═══════════════════════════════════════════════════════════
-function HomeownerApp({tenant, userName, onLogout}) {
+function HomeownerApp({tenant, userName, onLogout, onInstaller}) {
   const [screen,setScreen]       = useState("home");
   const [zone,setZone]           = useState(0);
   const [angle,setAngle]         = useState(45);
@@ -436,6 +432,7 @@ function HomeownerApp({tenant, userName, onLogout}) {
   const [moving,setMoving]       = useState(false);
   const [toast,setToast]         = useState(null);
   const [musicOpen,setMusicOpen] = useState(false);
+  const [showcaseOpen,setShowcaseOpen] = useState(false);
   const [playing,setPlaying]     = useState(false);
   const [track,setTrack]         = useState({id:"local",title:"Choose an audio file",artist:"Device audio",duration:"0:00",service:"spotify"});
   const [svcId,setSvcId]         = useState("spotify");
@@ -540,6 +537,18 @@ function HomeownerApp({tenant, userName, onLogout}) {
 
   const setLighting=(next)=>{setLedOn(next);sendDeviceCommand({cmd:"led",zone:locked?undefined:zone+1,on:next});};
   const setBrightness=(next)=>{setBri(next);sendDeviceCommand({cmd:"led",zone:locked?undefined:zone+1,brightness:Math.round(next*2.55)});};
+  const runShowcaseScene=useCallback((nextScene)=>{
+    const target=deviceState.hardwareMode==="prototype-hbridge"?nextScene.benchRoof:nextScene.roof;
+    setAS(nextScene.sceneId);setLedOn(nextScene.light>0);setBri(nextScene.light);
+    animateTo(target);
+    sendDeviceCommand({cmd:"led",zone:locked?undefined:zone+1,on:nextScene.light>0,brightness:Math.round(nextScene.light*2.55)});
+  },[animateTo,deviceState.hardwareMode,locked,sendDeviceCommand,zone]);
+  const runShowcaseBrightness=useCallback((next)=>{
+    const level=Math.max(0,Math.min(100,Math.round(next)));
+    setLedOn(level>0);setBri(level);
+    sendDeviceCommand({cmd:"led",zone:locked?undefined:zone+1,on:level>0,brightness:Math.round(level*2.55)});
+  },[locked,sendDeviceCommand,zone]);
+  const runShowcaseRoof=useCallback((direction)=>animateTo(direction==="open"?85:0),[animateTo]);
   const setLedColour=(color)=>{setLedColor(color);sendDeviceCommand({cmd:"led",zone:locked?undefined:zone+1,r:color.r,g:color.g,b:color.b});};
   const setHeating=(next)=>{setHOn(next);sendDeviceCommand({cmd:"heater",on:next,target:heaterTemp});};
   const setHeaterTarget=(next)=>{setHTemp(next);sendDeviceCommand({cmd:"heater",on:heaterOn,target:next});};
@@ -614,6 +623,15 @@ function HomeownerApp({tenant, userName, onLogout}) {
   return (
     <div className="atea-app-shell" style={{height:"100dvh",minHeight:"100vh",background:"radial-gradient(circle at 50% -12%,#26221d 0%,#0a0908 34%,#020202 100%)",fontFamily:"var(--font-ui)",color:C.text,maxWidth:430,margin:"0 auto",position:"relative",overflowX:"hidden",overflowY:"auto",WebkitOverflowScrolling:"touch",overscrollBehaviorY:"contain"}}>
       <GS/>
+      {showcaseOpen&&<ShowcaseExperience
+        connected={deviceState.connection==="online"}
+        hardwareMode={deviceState.hardwareMode}
+        onClose={()=>setShowcaseOpen(false)}
+        onScene={runShowcaseScene}
+        onBrightness={runShowcaseBrightness}
+        onRoof={runShowcaseRoof}
+        onStop={stopMovement}
+      />}
       <audio
         ref={audioRef}
         src={audioSrc||undefined}
@@ -630,6 +648,13 @@ function HomeownerApp({tenant, userName, onLogout}) {
         onEnded={()=>{setPlaying(false);setProgress(100);progRef.current=100;}}
       />
       {toast&&<Toast msg={toast}/>}
+      {!showcaseOpen&&screen==="home"&&(
+        <button className="showcase-launch" onClick={()=>setShowcaseOpen(true)}>
+          <IconSparkles size={21}/>
+          <span><strong>Home Show Showcase</strong><span>5 scenes · roof, light and sound</span></span>
+          <IconArrowUp size={18}/>
+        </button>
+      )}
 
       {/* Safety ribbon */}
       {(safetyRain||safetyWind)&&(
@@ -670,7 +695,7 @@ function HomeownerApp({tenant, userName, onLogout}) {
         onOpenMusic={()=>setMusicOpen(true)} svc={svc}/>}
       {screen==="scenes"&&<ScenesScreen scenes={customScenes} activeScene={activeScene} applyScene={applyScene} weatherAuto={weatherAuto} setWA={setWeatherResponse} sunriseMode={sunriseMode} setSunrise={setSunrise} notify={notify}/>}
       {screen==="schedule"&&<ScheduleScreen schedules={schedules} setSched={setSched} notify={notify} onSync={syncSchedules}/>}
-      {screen==="settings"&&<SettingsScreen zones={zoneNames} angle={angle} locked={locked} setLocked={setZonesLocked} weatherAuto={weatherAuto} setWA={setWeatherResponse} sunriseMode={sunriseMode} setSunrise={setSunrise} tenant={tenant} onLogout={onLogout} deviceState={deviceState} scenes={customScenes} onSaveScene={saveSceneSettings}/>}
+      {screen==="settings"&&<SettingsScreen zones={zoneNames} angle={angle} locked={locked} setLocked={setZonesLocked} weatherAuto={weatherAuto} setWA={setWeatherResponse} sunriseMode={sunriseMode} setSunrise={setSunrise} tenant={tenant} onLogout={onLogout} onInstaller={onInstaller} deviceState={deviceState} scenes={customScenes} onSaveScene={saveSceneSettings}/>}
 
       {/* Bottom nav */}
       <div style={{position:"fixed",bottom:0,left:"50%",transform:"translateX(-50%)",width:"100%",maxWidth:430,background:"rgba(5,5,5,0.94)",backdropFilter:"blur(24px)",borderTop:`1px solid ${C.border}`,display:"flex",justifyContent:"space-around",padding:"12px 0 22px",zIndex:100,boxShadow:"0 -14px 40px rgba(0,0,0,0.38)"}}>
@@ -1218,7 +1243,7 @@ function ScheduleScreen({schedules,setSched,notify,onSync}){
 // ═══════════════════════════════════════════════════════════
 //  SETTINGS
 // ═══════════════════════════════════════════════════════════
-function SettingsScreen({zones,angle,locked,setLocked,weatherAuto,setWA,sunriseMode,setSunrise,tenant,onLogout,deviceState,scenes,onSaveScene}){
+function SettingsScreen({zones,angle,locked,setLocked,weatherAuto,setWA,sunriseMode,setSunrise,tenant,onLogout,onInstaller,deviceState,scenes,onSaveScene}){
   const [sceneId,setSceneId]=useState(scenes[0]?.id||"");
   const scene=scenes.find(item=>item.id===sceneId)||scenes[0];
   const edit=patch=>onSaveScene(current=>({...current,[scene.id]:{...current[scene.id],...patch}}));
@@ -1234,6 +1259,7 @@ function SettingsScreen({zones,angle,locked,setLocked,weatherAuto,setWA,sunriseM
         <div style={{marginTop:22,paddingTop:20,borderTop:`1px solid ${C.border}`}}>
           <div style={{fontSize:9,letterSpacing:0.5,color:C.textDim,marginBottom:12}}>DEVICE</div>
           {[["Device",deviceState.deviceId||"Not reported"],["Firmware",deviceState.firmware||"Not reported"],["Signal",typeof deviceState.rssi==="number"?`${deviceState.rssi} dBm`:"Not reported"],["LED","Warm White"],["Heater","Bromac 230V"],["Cloud",deviceState.connection==="online"?"● Connected":"○ Offline"]].map(([l,v])=><SR key={l} label={l} desc={v}/>)}
+          {onInstaller&&<button onClick={onInstaller} type="button" style={{width:"100%",marginTop:12,padding:"13px 14px",display:"flex",alignItems:"center",justifyContent:"center",gap:8,background:"#f59e0b18",border:"1px solid #f59e0b55",borderRadius:10,color:"#fbbf24",fontSize:12,cursor:"pointer",fontFamily:"inherit"}}><IconTool size={17} stroke={1.8}/>Installer Mode</button>}
         </div>
         <div style={{marginTop:22,paddingTop:20,borderTop:`1px solid ${C.border}`}}>
           <div style={{fontSize:9,letterSpacing:0.5,color:C.textDim,marginBottom:12}}>PREFERENCES</div>
@@ -1282,7 +1308,6 @@ function InstallerApp({onBack}) {
   const [wifiPassword,setWifiPassword]=useState("");
   const [showWifiPassword,setShowWifiPassword]=useState(false);
   const [provisioningBusy,setProvisioningBusy]=useState(false);
-  const [testResults,setTests]=useState({});
   const [calibration,setCalibration]=useState({});
   const [lightTestOn,setLightTestOn]=useState(false);
   const [toast,setToast]=useState(null);
@@ -1331,6 +1356,9 @@ function InstallerApp({onBack}) {
   const wifiOk=deviceState.connection==="online";
   const hardwareMode=bleState.lastMessage?.hardwareMode||deviceState.hardwareMode;
   const c6HBridge=hardwareMode==="prototype-hbridge";
+  useEffect(()=>{
+    if(c6HBridge)setZones(current=>current.map((zone,index)=>index===0?zone:{...zone,on:false}));
+  },[c6HBridge]);
   const updateZoneName=(index,name)=>{
     setZones(current=>{
       const next=current.map((item,i)=>i===index?{...item,name}:item);
@@ -1353,7 +1381,6 @@ function InstallerApp({onBack}) {
     const item=calibration[index];
     if(!item?.open||!item?.close){notify("Set both 100% and 0% before approving");return;}
     setCalibration(current=>({...current,[index]:{...current[index],approved:true}}));
-    setTests(current=>({...current,[index]:"pass"}));
     notify(`${zones[index].name} calibration approved`);
   };
   const leaveInstaller=()=>onBack();
@@ -1523,36 +1550,34 @@ function InstallerApp({onBack}) {
             </div>
           </div>
         )}
-        {/* Step 3 - Travel test and limits */}
+        {/* Step 3 - Timed travel calibration */}
         {step===3&&(
           <div style={{animation:"fadeUp 0.3s ease"}}>
-            <IH title="Travel Test" sub="Open, close, set the limits, then approve"/>
-            {c6HBridge&&<div style={{background:"#1c1008",border:"1px solid #f59e0b44",borderRadius:12,padding:"12px",marginBottom:12,fontSize:10,color:"#fbbf24",lineHeight:1.6}}>Timed travel setup: close fully and tap Set 0%, then hold Open until fully open and release. Tap Set 100% to save the measured travel time. Keep the actuator unloaded and stop immediately if it stalls or heats.</div>}
+            <IH title="Timed Travel Calibration" sub="Hold each direction to its physical endpoint, then save that endpoint"/>
+            <div style={{background:"#1c1008",border:"1px solid #f59e0b44",borderRadius:12,padding:"12px",marginBottom:12,fontSize:10,color:"#fbbf24",lineHeight:1.6}}>Keep the actuator unloaded for this test. Hold only until it reaches the mechanical endpoint, release immediately, then save the endpoint. The full open run records the travel time.</div>
             <div style={{background:"#1a1917",border:"1px solid #2a2826",borderRadius:14,padding:"14px 16px",marginBottom:10,display:"flex",alignItems:"center",justifyContent:"space-between",gap:12}}>
-              <div><div style={{color:C.text,fontSize:13}}>Lighting test</div><div style={{color:C.textDim,fontSize:10,marginTop:3}}>Verify the connected 24 V lights before Wi‑Fi setup</div></div>
+              <div><div style={{color:C.text,fontSize:13}}>Lighting test</div><div style={{color:C.textDim,fontSize:10,marginTop:3}}>Verify both 24 V PWM dimmers before Wi-Fi setup</div></div>
               <button onClick={()=>{const next=!lightTestOn;setLightTestOn(next);sendInstallerCommand({cmd:"led",on:next,brightness:153,r:255,g:190,b:120});notify(next?"Lights on":"Lights off");}} style={{background:lightTestOn?"#c4a87a22":"#111110",border:`1px solid ${lightTestOn?"#c4a87a66":"#2a2826"}`,borderRadius:20,padding:"9px 14px",color:lightTestOn?C.bronze:C.textDim,fontSize:10,fontFamily:"inherit"}}>{lightTestOn?"ON":"OFF"}</button>
             </div>
             {enabled.map((z,i)=>{
-              const r=testResults[i];
+              const result=calibration[i];
               return(
-                <div key={i} style={{background:"#1a1917",border:`1px solid ${r==="pass"?"#22c55e33":r==="running"?"#c4a87a33":"#2a2826"}`,borderRadius:14,padding:"14px 16px",marginBottom:8}}>
+                <div key={i} style={{background:"#1a1917",border:`1px solid ${result?.approved?"#22c55e33":"#2a2826"}`,borderRadius:14,padding:"14px 16px",marginBottom:8}}>
                   <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10}}>
-                    <div style={{display:"flex",gap:8,alignItems:"center"}}>
-                      <div style={{width:7,height:7,borderRadius:"50%",background:r==="pass"?"#22c55e":r==="running"?"#c4a87a":"#2a2826",animation:r==="running"?"pulse 0.8s infinite":"none"}}/>
-                      <span style={{color:C.text,fontSize:13,fontWeight:400}}>{z.name}</span>
-                    </div>
-                    <span style={{color:r==="pass"?"#22c55e":r==="running"?"#c4a87a":C.textDim,fontSize:11}}>{r==="pass"?"✓ Pass":r==="running"?"Testing…":"Untested"}</span>
+                    <span style={{color:C.text,fontSize:13,fontWeight:400}}>{z.name}</span>
+                    <span style={{color:result?.approved?"#22c55e":C.textDim,fontSize:11}}>{result?.approved?"Calibrated":"Pending"}</span>
                   </div>
-                  <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10}}>
-                    <ActionBtn label="Open" icon={IconArrowUp} onPressStart={()=>{sendInstallerCommand({cmd:"louver",zone:i+1,open:true,angle:85});notify(`${z.name} opening`);}} onPressEnd={()=>sendInstallerCommand({cmd:"stop",zone:i+1})}/>
-                    <ActionBtn label="Close" icon={IconArrowDown} onPressStart={()=>{sendInstallerCommand({cmd:"louver",zone:i+1,open:false,angle:0});notify(`${z.name} closing`);}} onPressEnd={()=>sendInstallerCommand({cmd:"stop",zone:i+1})}/>
+                  <div style={{fontSize:10,color:C.textDim,marginBottom:7}}>1. CLOSE TO ENDPOINT</div>
+                  <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8}}>
+                    <ActionBtn label="Hold Close" icon={IconArrowDown} onPressStart={()=>{sendInstallerCommand({cmd:"louver",zone:i+1,open:false,angle:0});notify(`${z.name} closing`);}} onPressEnd={()=>sendInstallerCommand({cmd:"stop",zone:i+1})}/>
+                    <button onClick={()=>setCalibrationPoint(i,"close")} style={{background:"#111110",border:"1px solid #f8717155",borderRadius:9,padding:"9px 4px",color:"#f87171",fontSize:10,fontFamily:"inherit"}}>{result?.close?"0% saved":"Set 0%"}</button>
                   </div>
-                  <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:6,marginTop:9}}>
-                    <button onClick={()=>setCalibrationPoint(i,"open")} style={{background:r==="pass"?"#14532d22":"#111110",border:"1px solid #2a2826",borderRadius:9,padding:"9px 4px",color:"#22d3ee",fontSize:10,fontFamily:"inherit"}}>{calibration[i]?.open?"✓ 100% set":"Set 100% open"}</button>
-                    <button onClick={()=>setCalibrationPoint(i,"close")} style={{background:r==="pass"?"#14532d22":"#111110",border:"1px solid #2a2826",borderRadius:9,padding:"9px 4px",color:"#f87171",fontSize:10,fontFamily:"inherit"}}>{calibration[i]?.close?"✓ 0% set":"Set 0% closed"}</button>
+                  <div style={{fontSize:10,color:C.textDim,margin:"14px 0 7px"}}>2. OPEN TO ENDPOINT</div>
+                  <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8}}>
+                    <ActionBtn label="Hold Open" icon={IconArrowUp} onPressStart={()=>{sendInstallerCommand({cmd:"louver",zone:i+1,open:true,angle:85});notify(`${z.name} opening`);}} onPressEnd={()=>sendInstallerCommand({cmd:"stop",zone:i+1})}/>
+                    <button onClick={()=>setCalibrationPoint(i,"open")} style={{background:"#111110",border:"1px solid #22d3ee55",borderRadius:9,padding:"9px 4px",color:"#22d3ee",fontSize:10,fontFamily:"inherit"}}>{result?.open?"100% saved":"Set 100%"}</button>
                   </div>
-                  <ActionBtn label="STOP" tone="stop" fullWidth onClick={()=>{sendInstallerCommand({cmd:"stop",zone:i+1});notify(`${z.name} emergency stop`);}}/>
-                  <button onClick={()=>approveCalibration(i)} disabled={!calibration[i]?.open||!calibration[i]?.close||calibration[i]?.approved} style={{width:"100%",marginTop:9,background:calibration[i]?.approved?"#14532d22":"#c4a87a18",border:`1px solid ${calibration[i]?.approved?"#22c55e55":"#c4a87a55"}`,borderRadius:9,padding:"12px",color:calibration[i]?.approved?"#4ade80":C.bronze,fontSize:11,fontFamily:"inherit",opacity:(!calibration[i]?.open||!calibration[i]?.close)?0.45:1}}>{calibration[i]?.approved?"✓ Travel limits approved":"Approve travel limits"}</button>
+                  <button onClick={()=>approveCalibration(i)} disabled={!result?.open||!result?.close||result?.approved} style={{width:"100%",marginTop:12,background:result?.approved?"#14532d22":"#c4a87a18",border:`1px solid ${result?.approved?"#22c55e55":"#c4a87a55"}`,borderRadius:9,padding:"12px",color:result?.approved?"#4ade80":C.bronze,fontSize:11,fontFamily:"inherit",opacity:(!result?.open||!result?.close)?0.45:1}}>{result?.approved?"Travel time saved":"Save timed travel"}</button>
                 </div>
               );
             })}

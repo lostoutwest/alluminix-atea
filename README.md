@@ -1,31 +1,55 @@
-# Atea Outdoor Automation
+# Atea Automation
 
-A React/Capacitor controller for the Atea ESP32 outdoor automation firmware. The active app communicates with the controller through MQTT over secure WebSockets and receives retained device state plus live sensor telemetry.
+This repository has two maintained build variants only:
 
-## Run the app
+- MASTER: the current complete Atea app and firmware.
+- DEMO: the Home Show build derived from MASTER, guest-only and limited to the demo wiring.
 
-```powershell
-npm install
-Copy-Item .env.example .env.local
-# Fill in the MQTT broker and matching topic identity first.
-npm run dev
+Old APKs, zips, alternate board experiments, and direction-test firmware are not maintained from this tree. Use Git history if an old experiment needs to be reconstructed.
+
+## Current Hardware
+
+- Board: Seeed Studio XIAO ESP32-C6.
+- Firmware project: `firmware/src/main.ino`.
+- PlatformIO default environment: `esp32c6_nano_hbridge`.
+- Driver: BTS7960-style H-bridge with separate RPWM/LPWM inputs.
+- Actuator open: D8 / GPIO19 to RPWM.
+- Actuator close: D9 / GPIO20 to LPWM.
+- D10 / GPIO18: unused for the BTS7960 build.
+- Wall open: D3 / GPIO21, momentary switch to GND.
+- Wall close: D4 / GPIO22, momentary switch to GND.
+- Wall lights: D1 / GPIO1, maintained switch to GND.
+- LED PWM 1: GPIO6, active-low.
+- LED PWM 2: GPIO7, active-low.
+
+## Command Contract
+
+The app and firmware both use the same JSON command contract on `atea/{tenantId}/{userId}/{deviceId}/cmd`.
+
+```json
+{"cmd":"louver","zone":1,"open":true,"angle":85}
+{"cmd":"stop","zone":1}
+{"cmd":"led","zone":1,"on":true,"brightness":153}
+{"cmd":"scene","sceneId":"storm"}
 ```
 
-The app reports `ESP32 offline` until it receives state from the controller. It never claims a simulated device is online.
+Open and close controls are hold-to-run in the installer flow; release sends `stop`. Timed travel calibration is saved from Installer Mode using Set 0% and Set 100%.
 
-## Build Android
+## Build App
+
+Use the `.cmd` wrappers on Windows. A stray `C:\Windows\System32\npx` file can make plain `npx` ask which app to open.
 
 ```powershell
-npm run build
-npx cap sync android
-npx cap open android
+npm.cmd install
+npm.cmd run lint
+npm.cmd run build:master
+npm.cmd run build:demo
+npm.cmd run cap:sync:android
 ```
 
-Android has internet and BLE scan/connect permissions. BLE is used only for encrypted installer commissioning and recovery; device control uses MQTT over WSS.
+Native Android compilation requires JDK 21. This repo pins `C:/Program Files/Microsoft/jdk-21.0.12.101-hotspot` in `android/gradle.properties`.
 
-Native Android compilation requires JDK 21 and an installed Android SDK. Java 25 is currently incompatible with this project's Gradle toolchain.
-
-## Home Show demo APK (GitHub Actions)
+## Home Show APK From GitHub
 
 Use the `Home Show Android APK` workflow in Actions:
 
@@ -33,26 +57,40 @@ Use the `Home Show Android APK` workflow in Actions:
 2. Open the completed run and download artifact `app-homeShow.apk`.
 3. Install the APK from the artifact ZIP for demo/testing.
 
-The workflow builds `:app:assembleHomeShow` (output under `android/app/build/outputs/apk/homeShow/`).
-No release signing secrets are required; this is an installable debug-key build for demo use.
+The workflow runs `npm run build:demo`, syncs Capacitor, and builds `:app:assembleHomeShow`. No release signing secrets are required; this is an installable debug-key build for demo use.
 
-## Firmware
-
-The active PlatformIO firmware is [firmware/src/main.ino](firmware/src/main.ino). Configure the ignored per-device secrets header before compiling. First-run Wi-Fi and MQTT identity are normally commissioned from Installer Mode over BLE.
-
-After the first flash, open Serial Monitor at 115200 baud and provision the same tenant, user, and device identity used in `.env.local`:
-
-```text
-PROVISION:t1:u1:HVN-00001:YourWiFiSSID:YourWiFiPassword
-```
-
-The controller restarts, subscribes to `atea/t1/u1/HVN-00001/cmd`, and publishes state and sensors below the same device-scoped topic.
-
-See [docs/ESP32_CONNECTIVITY.md](docs/ESP32_CONNECTIVITY.md) for the protocol and production security notes.
-
-## Validation
+## Build Firmware
 
 ```powershell
-npm run lint
-npm run build
+C:\Users\mgboo\.platformio\penv\Scripts\platformio.exe run -d firmware
 ```
+
+Flash only after confirming the board on the intended COM port and keeping motor/LED loads disconnected until the pin map is physically verified.
+
+```powershell
+C:\Users\mgboo\.platformio\penv\Scripts\platformio.exe run -d firmware -e seeed_xiao_esp32c6_hbridge -t upload --upload-port COM12
+```
+
+A flash is only verified when PlatformIO reports `Hash of data verified` and `SUCCESS`.
+
+The controller is commissioned from Installer Mode over encrypted BLE. The app reads its MQTT broker and matching tenant/user/device topic identity from `.env.local`; it shows the controller online only after receiving device state.
+
+## Run the App
+
+```powershell
+npm.cmd install
+Copy-Item .env.example .env.local
+# Fill in the MQTT broker and matching topic identity first.
+npm.cmd run dev
+```
+
+Use the `.cmd` wrappers on Windows; a stray `C:\Windows\System32\npx` file can make plain `npx` ask which app to open. Native Android compilation requires JDK 21.
+
+## Release Output
+
+Current release bundles should be named:
+
+- `ATEA_MASTER_2026-09-09`
+- `ATEA_HOME_SHOW_DEMO_2026-09-09`
+
+Each release folder must contain its APK, matching `firmware.factory.bin`, and `BUILD_INFO.md`. Do not reuse old APK names such as `v1.1`, `v1.2`, `v1.3`, or `v1.4` for new demos.
