@@ -40,6 +40,7 @@ import { bleProvisioningService } from '@/features/device/bleProvisioningService
 import { mqttDeviceService } from '@/features/device/mqttDeviceService';
 import Logo from '@/shared/components/Logo';
 import './AteaAuth.css';
+import ShowcaseExperience from '@/features/showcase/ShowcaseExperience';
 
 const C = {
   bg:"#111110", surface:"#1a1917", surface2:"#222120",
@@ -358,6 +359,7 @@ function HomeownerApp({tenant, userName, onLogout}) {
   const [moving,setMoving]       = useState(false);
   const [toast,setToast]         = useState(null);
   const [musicOpen,setMusicOpen] = useState(false);
+  const [showcaseOpen,setShowcaseOpen] = useState(false);
   const [playing,setPlaying]     = useState(false);
   const [track,setTrack]         = useState({id:"local",title:"Choose an audio file",artist:"Device audio",duration:"0:00",service:"spotify"});
   const [svcId,setSvcId]         = useState("spotify");
@@ -444,6 +446,18 @@ function HomeownerApp({tenant, userName, onLogout}) {
 
   const setLighting=(next)=>{setLedOn(next);sendDeviceCommand({cmd:"led",zone:locked?undefined:zone+1,on:next});};
   const setBrightness=(next)=>{setBri(next);sendDeviceCommand({cmd:"led",zone:locked?undefined:zone+1,brightness:Math.round(next*2.55)});};
+  const runShowcaseScene=useCallback((nextScene)=>{
+    const target=deviceState.hardwareMode==="prototype-hbridge"?nextScene.benchRoof:nextScene.roof;
+    setAS(nextScene.sceneId);setLedOn(nextScene.light>0);setBri(nextScene.light);
+    animateTo(target);
+    sendDeviceCommand({cmd:"led",zone:locked?undefined:zone+1,on:nextScene.light>0,brightness:Math.round(nextScene.light*2.55)});
+  },[animateTo,deviceState.hardwareMode,locked,sendDeviceCommand,zone]);
+  const runShowcaseBrightness=useCallback((next)=>{
+    const level=Math.max(0,Math.min(100,Math.round(next)));
+    setLedOn(level>0);setBri(level);
+    sendDeviceCommand({cmd:"led",zone:locked?undefined:zone+1,on:level>0,brightness:Math.round(level*2.55)});
+  },[locked,sendDeviceCommand,zone]);
+  const runShowcaseRoof=useCallback((direction)=>animateTo(direction==="open"?85:0),[animateTo]);
   const setLedColour=(color)=>{setLedColor(color);sendDeviceCommand({cmd:"led",zone:locked?undefined:zone+1,r:color.r,g:color.g,b:color.b});};
   const setHeating=(next)=>{setHOn(next);sendDeviceCommand({cmd:"heater",on:next,target:heaterTemp});};
   const setHeaterTarget=(next)=>{setHTemp(next);sendDeviceCommand({cmd:"heater",on:heaterOn,target:next});};
@@ -516,6 +530,15 @@ function HomeownerApp({tenant, userName, onLogout}) {
   return (
     <div className="atea-app-shell" style={{height:"100dvh",minHeight:"100vh",background:"radial-gradient(circle at 50% -12%,#26221d 0%,#0a0908 34%,#020202 100%)",fontFamily:"var(--font-ui)",color:C.text,maxWidth:430,margin:"0 auto",position:"relative",overflowX:"hidden",overflowY:"auto",WebkitOverflowScrolling:"touch",overscrollBehaviorY:"contain"}}>
       <GS/>
+      {showcaseOpen&&<ShowcaseExperience
+        connected={deviceState.connection==="online"}
+        hardwareMode={deviceState.hardwareMode}
+        onClose={()=>setShowcaseOpen(false)}
+        onScene={runShowcaseScene}
+        onBrightness={runShowcaseBrightness}
+        onRoof={runShowcaseRoof}
+        onStop={stopMovement}
+      />}
       <audio
         ref={audioRef}
         src={audioSrc||undefined}
@@ -532,6 +555,13 @@ function HomeownerApp({tenant, userName, onLogout}) {
         onEnded={()=>{setPlaying(false);setProgress(100);progRef.current=100;}}
       />
       {toast&&<Toast msg={toast}/>}
+      {!showcaseOpen&&screen==="home"&&(
+        <button className="showcase-launch" onClick={()=>setShowcaseOpen(true)}>
+          <IconSparkles size={21}/>
+          <span><strong>Home Show Showcase</strong><span>5 scenes · roof, light and sound</span></span>
+          <IconArrowUp size={18}/>
+        </button>
+      )}
 
       {/* Safety ribbon */}
       {(safetyRain||safetyWind)&&(
