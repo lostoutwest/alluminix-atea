@@ -1,0 +1,59 @@
+name: BTS7960 XIAO C6 Firmware
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: firmware
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install PlatformIO
+        run: python -m pip install platformio
+      - name: Create credential-free build configuration
+        run: cp include/secrets.device.example.h include/secrets.device.h
+      - name: Compile BTS7960 factory image
+        run: pio run -e seeed_xiao_esp32c6_bts7960
+      - name: Assemble single-file factory image
+        shell: bash
+        run: |
+          set -euo pipefail
+          build=".pio/build/seeed_xiao_esp32c6_bts7960"
+          boot_app0="$(find "$HOME/.platformio/packages" -type f -name boot_app0.bin | head -n 1)"
+          test -n "$boot_app0"
+          cp "$boot_app0" "$build/boot_app0.bin"
+          python - "$build" <<'PY'
+          from pathlib import Path
+          import sys
+          build = Path(sys.argv[1])
+          chunks = [
+              (0x0000, build / "bootloader.bin"),
+              (0x8000, build / "partitions.bin"),
+              (0xE000, build / "boot_app0.bin"),
+              (0x10000, build / "firmware.bin"),
+          ]
+          image = bytearray(b"\xff" * max(offset + path.stat().st_size for offset, path in chunks))
+          for offset, path in chunks:
+              data = path.read_bytes()
+              image[offset:offset + len(data)] = data
+          (build / "firmware.factory.bin").write_bytes(image)
+          PY
+      - name: Upload flashable factory image
+        uses: actions/upload-artifact@v4
+        with:
+          name: Alluminix-XIAO-C6-BTS7960-factory
+          path: |
+            firmware/.pio/build/seeed_xiao_esp32c6_bts7960/firmware.factory.bin
+            firmware/.pio/build/seeed_xiao_esp32c6_bts7960/firmware.bin
+            firmware/.pio/build/seeed_xiao_esp32c6_bts7960/bootloader.bin
+            firmware/.pio/build/seeed_xiao_esp32c6_bts7960/partitions.bin
+            firmware/.pio/build/seeed_xiao_esp32c6_bts7960/boot_app0.bin
+          if-no-files-found: error

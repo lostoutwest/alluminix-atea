@@ -5,7 +5,6 @@
 // ═══════════════════════════════════════════════════════════
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { App as CapacitorApp } from '@capacitor/app';
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import {
   IconArrowDown,
@@ -27,8 +26,6 @@ import {
   IconMoon,
   IconMusic,
   IconPalette,
-  IconPlayerPauseFilled,
-  IconPlayerPlayFilled,
   IconPlayerStopFilled,
   IconSettings,
   IconShieldCheck,
@@ -41,9 +38,9 @@ import {
 } from '@tabler/icons-react';
 import { bleProvisioningService } from '@/features/device/bleProvisioningService';
 import { mqttDeviceService } from '@/features/device/mqttDeviceService';
-import { getCurrentUser, handleAuthCallbackUrl, isSupabaseConfigured, loadProfile, onAuthStateChange, registerAccount, sendPasswordReset, signInWithEmail, signInWithGoogle, signOut } from '@/features/auth/supabaseAuthService';
 import Logo from '@/shared/components/Logo';
 import './AteaAuth.css';
+import ShowcaseExperience from '@/features/showcase/ShowcaseExperience';
 
 const C = {
   bg:"#111110", surface:"#1a1917", surface2:"#222120",
@@ -61,13 +58,6 @@ const TENANTS = {
 };
 
 const ZONES  = ["Dining","Lounge","Poolside"];
-const ZONE_NAMES_KEY = "atea.zoneNames";
-const loadZoneNames = () => {
-  try {
-    const saved = JSON.parse(localStorage.getItem(ZONE_NAMES_KEY) || "null");
-    return Array.isArray(saved) && saved.length ? saved : ZONES;
-  } catch { return ZONES; }
-};
 const DAYS   = ["S","M","T","W","T","F","S"];
 const SCENES = [
   {id:"entertain",name:"Entertain",icon:"✦",desc:"Open skies, warm light",   angle:75,bri:65, heaterOn:false},
@@ -77,19 +67,6 @@ const SCENES = [
   {id:"sunrise",  name:"Sunrise",  icon:"○",desc:"Greet the morning",        angle:85,bri:90, heaterOn:false},
   {id:"open",     name:"Full Open",icon:"◎",desc:"Full panorama",            angle:85,bri:0,  heaterOn:false},
 ];
-const SCENE_SETTINGS_KEY = "atea.sceneSettings";
-const defaultSceneSettings = sc => ({
-  entertain:{angle:75,heaterOn:false,heaterTemp:22,lightsOn:true,brightness:65,rgbOn:false,rgbLevel:35,weather:true,musicOn:true,volume:55},
-  shade:{angle:15,heaterOn:false,heaterTemp:22,lightsOn:true,brightness:30,rgbOn:false,rgbLevel:20,weather:true,musicOn:false,volume:45},
-  evening:{angle:50,heaterOn:true,heaterTemp:22,lightsOn:true,brightness:45,rgbOn:false,rgbLevel:25,weather:true,musicOn:true,volume:45},
-  storm:{angle:0,heaterOn:false,heaterTemp:20,lightsOn:false,brightness:0,rgbOn:false,rgbLevel:0,weather:true,musicOn:false,volume:0},
-  sunrise:{angle:85,heaterOn:false,heaterTemp:20,lightsOn:true,brightness:90,rgbOn:false,rgbLevel:25,weather:true,musicOn:true,volume:30},
-  open:{angle:85,heaterOn:false,heaterTemp:22,lightsOn:false,brightness:0,rgbOn:false,rgbLevel:0,weather:true,musicOn:false,volume:0},
-}[sc.id]||{angle:sc.angle,heaterOn:sc.heaterOn,heaterTemp:22,lightsOn:sc.bri>0,brightness:sc.bri,rgbOn:false,rgbLevel:sc.bri,weather:true,musicOn:false,volume:68});
-const loadSceneSettings = () => {
-  try { const saved=JSON.parse(localStorage.getItem(SCENE_SETTINGS_KEY)||"null"); return Object.fromEntries(SCENES.map(sc=>[sc.id,{...defaultSceneSettings(sc),...(saved?.[sc.id]||{})}])); }
-  catch { return Object.fromEntries(SCENES.map(sc=>[sc.id,defaultSceneSettings(sc)])); }
-};
 const SCENE_ICONS={entertain:IconSparkles,shade:IconMoon,evening:IconSun,storm:IconCloudRain,sunrise:IconSunrise,open:IconArrowsMaximize};
 function SceneIcon({scene,size=22,color="currentColor"}){const SceneGlyph=SCENE_ICONS[scene?.id]||IconSparkles;return <SceneGlyph size={size} stroke={1.65} color={color}/>;}
 const SERVICES = [
@@ -142,38 +119,12 @@ export default function App() {
   const [phase,setPhase]   = useState("login");   // login|splash|app|installer
   const [tenant,setTenant] = useState(TENANTS.demo);
   const [userName,setUN]   = useState("Sarah");
-  const [authError,setAuthError] = useState("");
 
-  const handleLogin = (result, legacyName) => {
-    const profile = typeof result === "object" ? result.profile : null;
-    const tenantKey = profile?.tenantId === "t1" ? "skyshade" : "demo";
-    const name = profile?.name || legacyName || "Homeowner";
-    setAuthError("");
+  const handleLogin = (tenantKey, name) => {
     setTenant(TENANTS[tenantKey]||TENANTS.demo);
     setUN(name);
-    setPhase(profile?.role === "installer" ? "installer" : "splash");
+    setPhase("splash");
   };
-
-  useEffect(()=>{
-    if(!isSupabaseConfigured)return;
-    let active=true;
-    const hydrate=async(user)=>{
-      if(!user){if(active){setPhase("login");setAuthError("");}return;}
-      try{const profile=await loadProfile(user);if(active)handleLogin({profile});}
-      catch(error){if(active){setAuthError(error instanceof Error?error.message:"Account profile is not ready yet.");setPhase("login");}}
-    };
-    void getCurrentUser().then(hydrate).catch(error=>setAuthError(error instanceof Error?error.message:"Could not restore your account session."));
-    const unsubscribe=onAuthStateChange(user=>{void hydrate(user);});
-    let removeUrlListener;
-    if(Capacitor.isNativePlatform()){
-      void CapacitorApp.addListener("appUrlOpen",({url})=>{
-        void handleAuthCallbackUrl(url).then(user=>hydrate(user)).catch(error=>{
-          if(active){setAuthError(error instanceof Error?error.message:"Could not complete the email sign-in link.");setPhase("login");}
-        });
-      }).then(handle=>{removeUrlListener=()=>handle.remove();});
-    }
-    return ()=>{unsubscribe();void removeUrlListener?.();};
-  },[]);
 
   useEffect(()=>{
     if(phase==="splash"){
@@ -182,21 +133,19 @@ export default function App() {
     }
   },[phase]);
 
-  if(phase==="login")     return <LoginScreen onLogin={handleLogin} onInstaller={()=>setPhase("installer")} authError={authError}/>;
+  if(phase==="login")     return <LoginScreen onLogin={handleLogin} onInstaller={()=>setPhase("installer")}/>;
   if(phase==="splash")    return <SplashScreen onComplete={()=>setPhase("app")}/>;
-  if(phase==="app")       return <HomeownerApp tenant={tenant} userName={userName} onLogout={()=>{void signOut();setPhase("login")}}/>;
-  if(phase==="installer") return <InstallerApp onBack={()=>{void signOut();setPhase("login")}}/>;
+  if(phase==="app")       return <HomeownerApp tenant={tenant} userName={userName} onLogout={()=>setPhase("login")}/>;
+  if(phase==="installer") return <InstallerApp onBack={()=>setPhase("login")}/>;
   return null;
 }
 
 // ═══════════════════════════════════════════════════════════
 //  LOGIN SCREEN — Atea Automation branding
 // ═══════════════════════════════════════════════════════════
-function LoginScreen({onLogin, onInstaller, authError=""}) {
+function LoginScreen({onLogin, onInstaller}) {
   const [email,setEmail] = useState("");
   const [pass,setPass] = useState("");
-  const [name,setName] = useState("");
-  const [mode,setMode] = useState("signin");
   const [remember,setRemember] = useState(true);
   const [showPass,setShowPass] = useState(false);
   const [showInstallerGate,setShowInstallerGate] = useState(false);
@@ -211,30 +160,13 @@ function LoginScreen({onLogin, onInstaller, authError=""}) {
     {email:"guest@atea.app",    pass:"demo", tenant:"demo",     name:"Guest"},
   ];
 
-  const doLogin = async (event) => {
+  const doLogin = (event) => {
     event?.preventDefault();
     const form=event?.currentTarget;
     const data=form?new FormData(form):null;
     const submittedEmail=String(data?.get("email")||email).trim().toLowerCase();
     const submittedPass=String(data?.get("password")||pass);
-    setErr(authError||""); setLoading(true);
-    if(isSupabaseConfigured){
-      try{
-        if(mode==="register"){
-          if(!name.trim()){setErr("Enter your name.");setLoading(false);return;}
-          const result=await registerAccount(submittedEmail,submittedPass,name);
-          if(!result.session){setErr("Account created. Check your email to verify the account, then sign in.");setLoading(false);return;}
-          const profile=await loadProfile(result.user);
-          onLogin({profile});
-        }else{
-          const user=await signInWithEmail(submittedEmail,submittedPass);
-          const profile=await loadProfile(user);
-          onLogin({profile});
-        }
-      }catch(error){setErr(error instanceof Error?error.message:"Account request failed.");}
-      finally{setLoading(false);}
-      return;
-    }
+    setErr(""); setLoading(true);
     setTimeout(()=>{
       const acct=DEMO_ACCOUNTS.find(a=>a.email===submittedEmail&&a.pass===submittedPass);
       if(!submittedEmail||!submittedPass){
@@ -252,23 +184,15 @@ function LoginScreen({onLogin, onInstaller, authError=""}) {
     },350);
   };
 
-  const doGoogleLogin = async () => {
+  const doGoogleLogin = () => {
     setErr("");
     setLoading(true);
-    if(!isSupabaseConfigured){setTimeout(()=>onLogin("demo", "Guest"),600);return;}
-    try{const user=await signInWithGoogle();if(user){const profile=await loadProfile(user);onLogin({profile});}}catch(error){setErr(error instanceof Error?error.message:"Google sign-in failed.");}finally{setLoading(false);}
+    setTimeout(()=>onLogin("demo", "Guest"),600);
   };
   const continueAsGuest=()=>{
     setErr("");
     setLoading(true);
-    // Demo mode deliberately bypasses the unfinished account service. This
-    // keeps tomorrow's demo available even when Supabase anonymous auth is off.
-    window.setTimeout(()=>{ onLogin("demo", "Guest"); setLoading(false); },150);
-  };
-  const recoverPassword=async()=>{
-    if(!email.trim()){setErr("Enter your email first.");return;}
-    if(!isSupabaseConfigured){setErr("Password recovery requires the cloud account service.");return;}
-    try{await sendPasswordReset(email.trim().toLowerCase());setErr("Password reset email sent.");}catch(error){setErr(error instanceof Error?error.message:"Could not send password reset email.");}
+    setTimeout(()=>onLogin("demo", "Guest"),250);
   };
   const unlockInstaller=(pin=installerAccessPin)=>{
     if(!installerAccessPinRequired){setErr("Installer access PIN is not configured for this build.");return;}
@@ -308,8 +232,7 @@ function LoginScreen({onLogin, onInstaller, authError=""}) {
         </header>
 
         <form className="atea-login__form" onSubmit={doLogin}>
-          {mode==="register"&&<><label className="atea-login__label" htmlFor="atea-name">Name</label><div className="atea-login__field"><IconHome aria-hidden="true" size={20} stroke={1.5}/><input autoComplete="name" id="atea-name" name="name" onChange={event=>setName(event.target.value)} placeholder="Your name" type="text" value={name}/></div></>}
-          <label className="atea-login__label" htmlFor="atea-email">Email address</label>
+          <label className="atea-login__label" htmlFor="atea-email">Email or username</label>
           <div className="atea-login__field">
             <IconMail aria-hidden="true" size={20} stroke={1.5} />
             <input
@@ -354,13 +277,13 @@ function LoginScreen({onLogin, onInstaller, authError=""}) {
               />
               <span>Remember me</span>
             </label>
-            <button onClick={recoverPassword} type="button">Forgot password?</button>
+            <button onClick={()=>setErr("Password recovery is coming soon.")} type="button">Forgot password?</button>
           </div>
 
           {err && <p className="atea-login__message" role="alert">{err}</p>}
 
           <button className="atea-login__submit" disabled={loading} type="submit">
-            {loading ? "Connecting…" : mode==="register" ? "Create account" : "Sign In"}
+            {loading ? "Connecting…" : "Sign In"}
           </button>
 
           <div className="atea-login__divider"><span>or</span></div>
@@ -370,8 +293,8 @@ function LoginScreen({onLogin, onInstaller, authError=""}) {
             <span>Sign in with Google</span>
           </button>
 
-          <button className="atea-login__create" onClick={()=>{setMode(mode==="signin"?"register":"signin");setErr("");}} type="button">
-            {mode==="signin"?"Create an account":"Already have an account? Sign in"}
+          <button className="atea-login__create" onClick={()=>setErr("Account registration is coming soon.")} type="button">
+            Create an account
           </button>
           <button className="atea-login__create" disabled={loading} onClick={continueAsGuest} type="button">Continue as guest</button>
           <button className="atea-login__installer" onClick={()=>{setErr("");setShowInstallerGate(true);}} type="button">Installer mode</button>
@@ -436,6 +359,7 @@ function HomeownerApp({tenant, userName, onLogout}) {
   const [moving,setMoving]       = useState(false);
   const [toast,setToast]         = useState(null);
   const [musicOpen,setMusicOpen] = useState(false);
+  const [showcaseOpen,setShowcaseOpen] = useState(false);
   const [playing,setPlaying]     = useState(false);
   const [track,setTrack]         = useState({id:"local",title:"Choose an audio file",artist:"Device audio",duration:"0:00",service:"spotify"});
   const [svcId,setSvcId]         = useState("spotify");
@@ -445,17 +369,12 @@ function HomeownerApp({tenant, userName, onLogout}) {
   const [audioSrc,setAudioSrc]   = useState("");
   const [audioDuration,setAudioDuration] = useState(0);
   const [deviceState,setDeviceState] = useState({connection:"unconfigured"});
-  const [zoneNames] = useState(loadZoneNames);
-  const [sceneSettings,setSceneSettings]=useState(loadSceneSettings);
-  const customScenes=SCENES.map(sc=>({...sc,...sceneSettings[sc.id]}));
-  const [schedules,setSched]     = useState(()=>{
-    const fallback=[
-      {id:1,name:"Morning light",time:"07:00",days:[1,2,3,4,5],sceneId:"sunrise",on:true},
-      {id:2,name:"Evening gather",time:"18:30",days:[5,6],sceneId:"evening",on:true},
-      {id:3,name:"Night seal",time:"22:30",days:[0,1,2,3,4,5,6],sceneId:"storm",on:false},
-    ];
-    try{const saved=JSON.parse(localStorage.getItem("atea.schedules")||"null");return Array.isArray(saved)?saved:fallback;}catch{return fallback;}
-  });
+  const [bleControl,setBleControl] = useState({status:"idle"});
+  const [schedules,setSched]     = useState([
+    {id:1,name:"Morning light",time:"07:00",days:[1,2,3,4,5],sceneId:"sunrise",on:true},
+    {id:2,name:"Evening gather",time:"18:30",days:[5,6],sceneId:"evening",on:true},
+    {id:3,name:"Night seal",time:"22:30",days:[0,1,2,3,4,5,6],sceneId:"storm",on:false},
+  ]);
 
   const weather  = useWeather();
   const lastARef = useRef(angle);
@@ -466,36 +385,107 @@ function HomeownerApp({tenant, userName, onLogout}) {
 
   const notify = useCallback((msg)=>{setToast(msg);setTimeout(()=>setToast(null),2600);},[]);
 
-  const sendDeviceCommand = useCallback((command)=>{
-    void mqttDeviceService.send(command).catch((error)=>notify(error.message));
-  },[notify]);
+  const sendBluetoothCommand = useCallback(async(command)=>{
+    const zoneNumber=command.zone||1;
+    if(command.cmd==="louver"){
+      await bleProvisioningService.sendInstallerTest({
+        cmd:"louver",
+        zone:zoneNumber,
+        open:command.open ?? Number(command.angle)>0,
+      });
+      return;
+    }
+    if(command.cmd==="stop"){
+      await bleProvisioningService.sendInstallerTest({cmd:"stop",zone:zoneNumber});
+      return;
+    }
+    if(command.cmd==="led"){
+      await bleProvisioningService.sendInstallerTest({
+        cmd:"led",
+        zone:zoneNumber,
+        on:command.on ?? true,
+        brightness:command.brightness ?? 153,
+        ...(Number.isFinite(command.r)?{r:command.r}:{}),
+        ...(Number.isFinite(command.g)?{g:command.g}:{}),
+        ...(Number.isFinite(command.b)?{b:command.b}:{}),
+      });
+      return;
+    }
+    if(command.cmd==="scene"){
+      const open=!["storm","off"].includes(command.sceneId);
+      await bleProvisioningService.sendInstallerTest({cmd:"louver",zone:zoneNumber,open});
+    }
+  },[]);
 
-  const syncSchedules=useCallback((items)=>{
-    for(let id=1;id<=8;id++)sendDeviceCommand({cmd:"schedule",action:"clear",id});
-    items.slice(0,8).forEach((item,index)=>{
-      const [hour,minute]=String(item.time||"00:00").split(":").map(Number);
-      const daysMask=(item.days||[]).reduce((mask,day)=>mask|(1<<day),0);
-      sendDeviceCommand({cmd:"schedule",action:"set",id:index+1,on:Boolean(item.on),hour,minute,daysMask,sceneId:item.sceneId||"sunrise"});
-    });
-  },[sendDeviceCommand]);
+  const sendDeviceCommand = useCallback((command)=>{
+    const request=bleControl.status==="connected"
+      ? sendBluetoothCommand(command)
+      : mqttDeviceService.send(command);
+    void request.catch((error)=>notify(error.message));
+  },[bleControl.status,notify,sendBluetoothCommand]);
+
+  const connectBluetoothControl=useCallback(async()=>{
+    const remembered=bleProvisioningService.getRememberedDevice();
+    const status=await bleProvisioningService.connect(remembered?.deviceId);
+    setDeviceState(current=>({
+      ...current,
+      connection:"online",
+      connectionError:undefined,
+      deviceId:status?.deviceId||current.deviceId,
+      hardwareMode:status?.hardwareMode||"prototype-hbridge",
+    }));
+    notify("Roof connected by Bluetooth");
+  },[notify]);
 
   const retryDevice=useCallback(async()=>{
     try{
-      await mqttDeviceService.disconnect();
-      await mqttDeviceService.connect();
-      notify("Checking the ESP32 connection");
-    }catch(error){notify(error instanceof Error?error.message:"Unable to reconnect");}
-  },[notify]);
+      if(bleControl.status==="connected"){
+        await bleProvisioningService.requestStatus();
+        notify("Bluetooth roof connection is live");
+        return;
+      }
+      await connectBluetoothControl();
+    }catch(error){
+      try{
+        await mqttDeviceService.disconnect();
+        await mqttDeviceService.connect();
+        notify("Checking the ESP32 connection");
+      }catch{
+        notify(error instanceof Error?error.message:"Unable to reconnect");
+      }
+    }
+  },[bleControl.status,connectBluetoothControl,notify]);
 
   useEffect(()=>{
-    const unsubscribe=mqttDeviceService.subscribe(setDeviceState);
+    const unsubscribeBle=bleProvisioningService.subscribe((state)=>{
+      setBleControl(state);
+      if(state.status==="connected"){
+        setDeviceState(current=>({
+          ...current,
+          connection:"online",
+          connectionError:undefined,
+          deviceId:state.lastMessage?.deviceId||current.deviceId,
+          hardwareMode:state.lastMessage?.hardwareMode||"prototype-hbridge",
+        }));
+      }else if(state.status==="idle"){
+        setDeviceState(current=>current.connection==="online"?{...current,connection:"offline"}:current);
+      }
+    });
+    const timer=window.setTimeout(()=>{
+      void connectBluetoothControl().catch((error)=>{
+        notify(error instanceof Error?error.message:"Select the ATEA control box to connect");
+      });
+    },900);
+    return()=>{window.clearTimeout(timer);unsubscribeBle();};
+  },[connectBluetoothControl,notify]);
+
+  useEffect(()=>{
+    const unsubscribe=mqttDeviceService.subscribe((state)=>{
+      if(bleControl.status!=="connected")setDeviceState(state);
+    });
     void mqttDeviceService.connect().catch((error)=>notify(error.message));
     return unsubscribe;
-  },[notify]);
-
-  useEffect(()=>{
-    if(deviceState.connection==="online")syncSchedules(schedules);
-  },[deviceState.connection,syncSchedules,schedules]);
+  },[bleControl.status,notify]);
 
   useEffect(()=>{
     const selectedZone=deviceState.zones?.find((item)=>item.index===(locked?1:zone+1));
@@ -515,6 +505,7 @@ function HomeownerApp({tenant, userName, onLogout}) {
 
   const animateTo = useCallback((target,sendCommand=true)=>{
     const safeTarget=Math.max(0,Math.min(85,target));
+    if(sendCommand&&deviceState.hardwareMode==="prototype-hbridge"&&safeTarget>1&&safeTarget<84){notify("C6 bench mode supports OPEN, CLOSE and STOP only");return;}
     if(sendCommand)sendDeviceCommand({cmd:"louver",zone:locked?undefined:zone+1,open:safeTarget>0,angle:safeTarget});
     if(moveTimerRef.current)clearInterval(moveTimerRef.current);
     const start=lastARef.current,diff=safeTarget-start;
@@ -527,7 +518,7 @@ function HomeownerApp({tenant, userName, onLogout}) {
       if(i>=steps){clearInterval(iv);moveTimerRef.current=null;setMoving(false);}
     },14);
     moveTimerRef.current=iv;
-  },[locked,sendDeviceCommand,zone]);
+  },[deviceState.hardwareMode,locked,notify,sendDeviceCommand,zone]);
 
   const stopMovement=useCallback(()=>{
     if(moveTimerRef.current){clearInterval(moveTimerRef.current);moveTimerRef.current=null;}
@@ -540,14 +531,24 @@ function HomeownerApp({tenant, userName, onLogout}) {
 
   const setLighting=(next)=>{setLedOn(next);sendDeviceCommand({cmd:"led",zone:locked?undefined:zone+1,on:next});};
   const setBrightness=(next)=>{setBri(next);sendDeviceCommand({cmd:"led",zone:locked?undefined:zone+1,brightness:Math.round(next*2.55)});};
+  const runShowcaseScene=useCallback((nextScene)=>{
+    const target=deviceState.hardwareMode==="prototype-hbridge"?nextScene.benchRoof:nextScene.roof;
+    setAS(nextScene.sceneId);setLedOn(nextScene.light>0);setBri(nextScene.light);
+    animateTo(target);
+    sendDeviceCommand({cmd:"led",zone:locked?undefined:zone+1,on:nextScene.light>0,brightness:Math.round(nextScene.light*2.55)});
+  },[animateTo,deviceState.hardwareMode,locked,sendDeviceCommand,zone]);
+  const runShowcaseBrightness=useCallback((next)=>{
+    const level=Math.max(0,Math.min(100,Math.round(next)));
+    setLedOn(level>0);setBri(level);
+    sendDeviceCommand({cmd:"led",zone:locked?undefined:zone+1,on:level>0,brightness:Math.round(level*2.55)});
+  },[locked,sendDeviceCommand,zone]);
+  const runShowcaseRoof=useCallback((direction)=>animateTo(direction==="open"?85:0),[animateTo]);
   const setLedColour=(color)=>{setLedColor(color);sendDeviceCommand({cmd:"led",zone:locked?undefined:zone+1,r:color.r,g:color.g,b:color.b});};
   const setHeating=(next)=>{setHOn(next);sendDeviceCommand({cmd:"heater",on:next,target:heaterTemp});};
   const setHeaterTarget=(next)=>{setHTemp(next);sendDeviceCommand({cmd:"heater",on:heaterOn,target:next});};
   const setZonesLocked=(next)=>{setLocked(next);sendDeviceCommand({cmd:"zonesLocked",locked:next});};
   const setWeatherResponse=(next)=>{setWA(next);sendDeviceCommand({cmd:"autoClose",enabled:next});};
-  const applyScene=(sc)=>{if(deviceState.hardwareMode==="prototype-hbridge"&&sc.angle>1&&sc.angle<84){notify("Intermediate scene angles require production position feedback");return;}animateTo(sc.angle,false);setBri(sc.lightsOn?sc.brightness:0);setLedOn(sc.lightsOn);setHOn(sc.heaterOn);setHTemp(sc.heaterTemp);setWA(sc.weather);setPlaying(sc.musicOn);setVol(sc.volume);setAS(sc.id);sendDeviceCommand({cmd:"scene",sceneId:sc.id});sendDeviceCommand({cmd:"led",zone:locked?undefined:zone+1,on:sc.lightsOn,brightness:Math.round((sc.lightsOn?sc.brightness:0)*2.55)});sendDeviceCommand({cmd:"heater",on:sc.heaterOn,target:sc.heaterTemp});sendDeviceCommand({cmd:"autoClose",enabled:sc.weather});notify(`${sc.name} activated`);};
-
-  const saveSceneSettings=next=>setSceneSettings(current=>{const value=typeof next==="function"?next(current):next;try{localStorage.setItem(SCENE_SETTINGS_KEY,JSON.stringify(value));}catch{}return value;});
+  const applyScene=(sc)=>{if(deviceState.hardwareMode==="prototype-hbridge"&&sc.angle>1&&sc.angle<84){notify("That scene needs position feedback and is disabled in bench mode");return;}animateTo(sc.angle,false);setBri(sc.bri);setHOn(sc.heaterOn);setAS(sc.id);sendDeviceCommand({cmd:"scene",sceneId:sc.id});notify(`${sc.name} activated`);};
 
   const loadAudioFile=useCallback((file)=>{
     if(!file)return;
@@ -614,6 +615,15 @@ function HomeownerApp({tenant, userName, onLogout}) {
   return (
     <div className="atea-app-shell" style={{height:"100dvh",minHeight:"100vh",background:"radial-gradient(circle at 50% -12%,#26221d 0%,#0a0908 34%,#020202 100%)",fontFamily:"var(--font-ui)",color:C.text,maxWidth:430,margin:"0 auto",position:"relative",overflowX:"hidden",overflowY:"auto",WebkitOverflowScrolling:"touch",overscrollBehaviorY:"contain"}}>
       <GS/>
+      {showcaseOpen&&<ShowcaseExperience
+        connected={deviceState.connection==="online"}
+        hardwareMode={deviceState.hardwareMode}
+        onClose={()=>setShowcaseOpen(false)}
+        onScene={runShowcaseScene}
+        onBrightness={runShowcaseBrightness}
+        onRoof={runShowcaseRoof}
+        onStop={stopMovement}
+      />}
       <audio
         ref={audioRef}
         src={audioSrc||undefined}
@@ -630,6 +640,13 @@ function HomeownerApp({tenant, userName, onLogout}) {
         onEnded={()=>{setPlaying(false);setProgress(100);progRef.current=100;}}
       />
       {toast&&<Toast msg={toast}/>}
+      {!showcaseOpen&&screen==="home"&&(
+        <button className="showcase-launch" onClick={()=>setShowcaseOpen(true)}>
+          <IconSparkles size={21}/>
+          <span><strong>Home Show Showcase</strong><span>5 scenes · roof, light and sound</span></span>
+          <IconArrowUp size={18}/>
+        </button>
+      )}
 
       {/* Safety ribbon */}
       {(safetyRain||safetyWind)&&(
@@ -662,15 +679,16 @@ function HomeownerApp({tenant, userName, onLogout}) {
       {screen==="home"&&(
         <HomeScreen angle={angle} pct={pct} moving={moving} animateTo={animateTo} stopMovement={stopMovement}
           zone={zone} setZone={setZone} locked={locked} setLocked={setZonesLocked} weather={liveWeather} notify={notify}
-          deviceState={deviceState} retryDevice={retryDevice} setAS={setAS} zoneNames={zoneNames}/>
+          deviceState={deviceState} retryDevice={retryDevice} setAS={setAS}
+          prototypeHBridge={deviceState.hardwareMode==="prototype-hbridge"}/>
       )}
       {screen==="accessories"&&<AccessoriesScreen ledOn={ledOn} setLedOn={setLighting} brightness={brightness} setBri={setBrightness}
         ledColor={ledColor} previewLedColor={setLedColor} setLedColor={setLedColour} heaterOn={heaterOn} setHOn={setHeating}
         heaterTemp={heaterTemp} setHTemp={setHeaterTarget} weather={liveWeather} playing={playing} track={track}
         onOpenMusic={()=>setMusicOpen(true)} svc={svc}/>}
-      {screen==="scenes"&&<ScenesScreen scenes={customScenes} activeScene={activeScene} applyScene={applyScene} weatherAuto={weatherAuto} setWA={setWeatherResponse} sunriseMode={sunriseMode} setSunrise={setSunrise} notify={notify}/>}
-      {screen==="schedule"&&<ScheduleScreen schedules={schedules} setSched={setSched} notify={notify} onSync={syncSchedules}/>}
-      {screen==="settings"&&<SettingsScreen zones={zoneNames} angle={angle} locked={locked} setLocked={setZonesLocked} weatherAuto={weatherAuto} setWA={setWeatherResponse} sunriseMode={sunriseMode} setSunrise={setSunrise} tenant={tenant} onLogout={onLogout} deviceState={deviceState} scenes={customScenes} onSaveScene={saveSceneSettings}/>}
+      {screen==="scenes"&&<ScenesScreen scenes={SCENES} activeScene={activeScene} applyScene={applyScene} weatherAuto={weatherAuto} setWA={setWeatherResponse} sunriseMode={sunriseMode} setSunrise={setSunrise} notify={notify}/>}
+      {screen==="schedule"&&<ScheduleScreen schedules={schedules} setSched={setSched}/>}
+      {screen==="settings"&&<SettingsScreen zones={ZONES} angle={angle} locked={locked} setLocked={setZonesLocked} weatherAuto={weatherAuto} setWA={setWeatherResponse} sunriseMode={sunriseMode} setSunrise={setSunrise} tenant={tenant} onLogout={onLogout} deviceState={deviceState}/>}
 
       {/* Bottom nav */}
       <div style={{position:"fixed",bottom:0,left:"50%",transform:"translateX(-50%)",width:"100%",maxWidth:430,background:"rgba(5,5,5,0.94)",backdropFilter:"blur(24px)",borderTop:`1px solid ${C.border}`,display:"flex",justifyContent:"space-around",padding:"12px 0 22px",zIndex:100,boxShadow:"0 -14px 40px rgba(0,0,0,0.38)"}}>
@@ -690,36 +708,23 @@ function HomeownerApp({tenant, userName, onLogout}) {
 // ═══════════════════════════════════════════════════════════
 //  HOME SCREEN
 // ═══════════════════════════════════════════════════════════
-function HomeScreen({angle,pct,moving,animateTo,stopMovement,zone,setZone,locked,setLocked,weather,notify,setAS,deviceState,retryDevice,zoneNames=ZONES}) {
+function HomeScreen({angle,pct,moving,animateTo,stopMovement,zone,setZone,locked,setLocked,weather,notify,setAS,deviceState,retryDevice,prototypeHBridge}) {
   const [weatherView,setWeatherView]=useState(0);
   const [dialAngle,setDialAngle]=useState(angle);
   const [dialPending,setDialPending]=useState(false);
   const dialRef=useRef(angle);
-  const deviceAngleRef=useRef(angle);
-  const [targetAngle,setTargetAngle]=useState(angle);
-  const targetRef=useRef(angle);
   useEffect(()=>{const timer=window.setInterval(()=>setWeatherView(value=>(value+1)%3),4200);return()=>window.clearInterval(timer);},[]);
-  useEffect(()=>{
-    if(angle===deviceAngleRef.current)return;
-    deviceAngleRef.current=angle;
-    if(!dialPending){setDialAngle(angle);dialRef.current=angle;}
-  },[angle,dialPending]);
-  const chooseDialAngle=value=>{setDialAngle(value);dialRef.current=value;setDialPending(true);};
+  useEffect(()=>{if(!dialPending){setDialAngle(angle);dialRef.current=angle;}},[angle,dialPending]);
+  const chooseDialAngle=value=>{
+    const next=prototypeHBridge?(value>=42?85:0):value;
+    setDialAngle(next);dialRef.current=next;setDialPending(true);
+  };
   const beginJog=(target,label)=>{setDialPending(false);setAS(null);animateTo(target);notify(`Hold to ${label.toLowerCase()} · release to stop`);};
   const endJog=()=>stopMovement();
-  const commitTarget=()=>{
-    const committed=Math.max(0,Math.min(85,dialRef.current));
-    targetRef.current=committed;
-    setTargetAngle(committed);
-    setDialAngle(committed);
-    setDialPending(false);
-    notify(`Target set to ${Math.round((committed/85)*100)}%`);
-  };
-  const playPause=()=>{
-    if(moving){stopMovement();notify("Paused");return;}
-    const target=targetRef.current;
-    if(target===lastARef.current){notify("Drag the dial, then tap the percentage to set a target");return;}
-    setAS(null);animateTo(target);notify(`Moving to ${Math.round((target/85)*100)}%`);
+  const setPosition=()=>{
+    const target=prototypeHBridge?(dialAngle>=42?85:0):dialAngle;
+    setDialPending(false);setAS(null);animateTo(target);
+    notify(prototypeHBridge?`Setting ${target===85?"OPEN":"CLOSED"}`:`Setting position to ${Math.round((target/85)*100)}%`);
   };
   const dialPct=Math.round((dialAngle/85)*100);
   const weatherReports=[
@@ -750,26 +755,27 @@ function HomeScreen({angle,pct,moving,animateTo,stopMovement,zone,setZone,locked
 
       {/* Dial */}
       <div style={{padding:"8px 24px 5px",display:"flex",justifyContent:"center"}}>
-        <HapticDial size={252} angle={dialAngle} setAngle={chooseDialAngle} lastARef={dialRef} setAS={setAS} onCommit={()=>{}} onCenterTap={commitTarget}/>
+        <HapticDial size={252} angle={dialAngle} setAngle={chooseDialAngle} lastARef={dialRef} setAS={setAS} onCommit={()=>{}}/>
       </div>
-      <div style={{padding:"0 24px 8px",textAlign:"center",fontSize:10,color:dialPending?C.bronze:C.textDim}}>{dialPending?`Target ${dialPct}% · tap the centre number to set`:`Target ${Math.round((targetAngle/85)*100)}%`}</div>
+      {prototypeHBridge&&<div style={{padding:"0 24px 8px",textAlign:"center",fontSize:10,color:C.textDim}}>Bench mode · dial selects CLOSED or OPEN only</div>}
 
       {/* Action buttons */}
       <div style={{padding:"0 24px",display:"flex",gap:9,marginBottom:10}}>
         <ActionBtn label="Close" icon={IconArrowDown} onPressStart={()=>beginJog(0,"Close")} onPressEnd={endJog}/>
-        <ActionBtn label={moving?"Pause":"Play"} icon={moving?IconPlayerPauseFilled:IconPlayerPlayFilled} onClick={playPause}/>
+        <ActionBtn label="Stop"  icon={IconPlayerStopFilled} onClick={stopMovement} tone="stop"/>
         <ActionBtn label="Open"  icon={IconArrowUp} onPressStart={()=>beginJog(85,"Open")} onPressEnd={endJog}/>
       </div>
-      <div style={{padding:"0 24px",display:"flex",marginBottom:10}}>
-        <ActionBtn label="STOP" icon={IconPlayerStopFilled} onClick={()=>{stopMovement();notify("Stopped");}} tone="stop"/>
-      </div>
 
+      {/* Selected roof position */}
+      <div style={{padding:"0 24px",display:"flex",marginBottom:10}}>
+        <StatPill label="Set Position" value={dialPending?`${dialPct}% · Tap to set`:moving?`Moving · ${pct}%`:pct+"%"} onClick={setPosition} active={dialPending}/>
+      </div>
 
       {/* Zone selector at the bottom of the roof controls */}
       <div style={{padding:"0 24px"}}>
         <div style={{fontSize:10,color:C.textDim,letterSpacing:.7,margin:"0 0 6px 3px",textTransform:"uppercase"}}>Roof zones</div>
         <div style={{display:"flex",background:C.surface,borderRadius:14,padding:4,border:`1px solid ${C.border}`,gap:2}}>
-          {["All",...zoneNames].map((z,i)=>{
+          {["All",...ZONES].map((z,i)=>{
             const active=(locked&&i===0)||(!locked&&zone===i-1&&i>0);
             return <button key={i} onClick={()=>{if(i===0)setLocked(true);else{setLocked(false);setZone(i-1);}}} style={{flex:1,padding:"9px 2px",border:"none",borderRadius:10,cursor:"pointer",fontFamily:"inherit",fontSize:11,letterSpacing:0.1,transition:"all .2s ease",background:active?"#2e2b27":"transparent",color:active?C.bronze:C.textDim,fontWeight:active?500:400,boxShadow:active?"0 1px 7px rgba(0,0,0,.55)":"none"}}>{z}</button>;
           })}
@@ -942,7 +948,7 @@ function ColourWheelSheet({color,brightness,onBrightness,onPreview,onCommit,onCl
 // ═══════════════════════════════════════════════════════════
 //  HAPTIC DIAL
 // ═══════════════════════════════════════════════════════════
-function HapticDial({angle,setAngle,lastARef,setAS,onCommit,onCenterTap,size=280}) {
+function HapticDial({angle,setAngle,lastARef,setAS,onCommit,size=280}) {
   const ref=useRef();
   const dragging=useRef(false);
   const S=size,CX=S/2,CY=S/2,RO=S*0.4214,RI=S*0.2929,scale=S/280;
@@ -1012,15 +1018,7 @@ function HapticDial({angle,setAngle,lastARef,setAS,onCommit,onCenterTap,size=280
     }
   };
 
-  const onStart=(e)=>{
-    const canvas=ref.current;if(!canvas)return;
-    const rect=canvas.getBoundingClientRect();
-    const cx=e.touches?e.touches[0].clientX:e.clientX;
-    const cy=e.touches?e.touches[0].clientY:e.clientY;
-    const dx=cx-rect.left-CX,dy=cy-rect.top-CY;
-    if(Math.sqrt(dx*dx+dy*dy)<=RI-5){onCenterTap?.();return;}
-    const a=getA(e);if(a===null)return;dragging.current=true;vibrate(8);setAngle(a);lastARef.current=a;setAS(null);
-  };
+  const onStart=(e)=>{const a=getA(e);if(a===null)return;dragging.current=true;vibrate(8);setAngle(a);lastARef.current=a;setAS(null);};
   const onEnd=()=>{if(dragging.current)onCommit(lastARef.current);dragging.current=false;};
 
   return(
@@ -1028,7 +1026,6 @@ function HapticDial({angle,setAngle,lastARef,setAS,onCommit,onCenterTap,size=280
       <canvas ref={ref} style={{display:"block",cursor:"pointer",touchAction:"none"}}
         onMouseDown={onStart} onMouseMove={onMove} onMouseUp={onEnd} onMouseLeave={onEnd}
         onTouchStart={onStart} onTouchMove={onMove} onTouchEnd={onEnd}/>
-      <button type="button" aria-label="Set target position" onClick={onCenterTap} className="target-center-hit" style={{position:"absolute",left:"50%",top:"50%",width:RI*2-10,height:RI*2-10,border:0,borderRadius:"50%",background:"transparent",padding:0,cursor:"pointer"}}/>
       <div style={{position:"absolute",inset:0,borderRadius:"50%",pointerEvents:"none",boxShadow:"inset 0 0 55px rgba(0,0,0,0.88),0 22px 60px rgba(0,0,0,0.82),0 0 0 1px rgba(196,168,122,0.05)"}}/>
     </div>
   );
@@ -1174,21 +1171,12 @@ function ScenesScreen({scenes,activeScene,applyScene,weatherAuto,setWA,sunriseMo
 // ═══════════════════════════════════════════════════════════
 //  SCHEDULE
 // ═══════════════════════════════════════════════════════════
-function ScheduleScreen({schedules,setSched,notify,onSync}){
-  const updateSchedules=updater=>setSched(current=>{const next=typeof updater==="function"?updater(current):updater;try{localStorage.setItem("atea.schedules",JSON.stringify(next));}catch{}onSync?.(next);return next;});
-  const addRoutine=()=>{
-    const name=window.prompt("Routine name", "New routine");
-    if(!name?.trim())return;
-    const time=window.prompt("Time (24-hour format)", "07:00");
-    if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(time||"")){notify("Use a time such as 07:00");return;}
-    updateSchedules(current=>[...current,{id:Date.now(),name:name.trim(),time,days:[0,1,2,3,4,5,6],sceneId:"sunrise",on:true}]);
-    notify("Routine added");
-  };
+function ScheduleScreen({schedules,setSched}){
   return(
     <div style={{paddingBottom:100}}>
       <ScrHeader title="Schedule"/>
       <div style={{padding:"6px 24px 0"}}>
-        <p style={{fontSize:12,color:C.textDim,fontWeight:400,letterSpacing:0.15,lineHeight:1.7,marginBottom:22}}>Automated routines for your outdoor space. Saved to the controller so they run when your phone is away.</p>
+        <p style={{fontSize:12,color:C.textDim,fontWeight:400,letterSpacing:0.15,lineHeight:1.7,marginBottom:22}}>Automated routines for your outdoor space.</p>
         {schedules.map(sc=>{
           const scene=SCENES.find(x=>x.id===sc.sceneId);
           return(
@@ -1198,18 +1186,18 @@ function ScheduleScreen({schedules,setSched,notify,onSync}){
                   <div style={{fontSize:32,fontWeight:400,color:C.text,letterSpacing:-1,lineHeight:1}}>{sc.time}</div>
                   <div style={{fontSize:11,color:C.textDim,marginTop:5,fontWeight:400}}>{sc.name}</div>
                   <div style={{display:"flex",gap:4,marginTop:12}}>
-                    {DAYS.map((d,i)=><button key={i} onClick={()=>updateSchedules(current=>current.map(item=>item.id===sc.id?{...item,days:item.days.includes(i)?item.days.filter(day=>day!==i):[...item.days,i]}:item))} style={{width:22,height:22,borderRadius:"50%",display:"flex",alignItems:"center",justifyContent:"center",fontSize:8,background:sc.days.includes(i)?C.bronzeDim:C.surface2,color:sc.days.includes(i)?C.bg:C.textDim,border:0,cursor:"pointer",fontFamily:"inherit"}}>{d}</button>)}
+                    {DAYS.map((d,i)=><div key={i} style={{width:22,height:22,borderRadius:"50%",display:"flex",alignItems:"center",justifyContent:"center",fontSize:8,background:sc.days.includes(i)?C.bronzeDim:C.surface2,color:sc.days.includes(i)?C.bg:C.textDim}}>{d}</div>)}
                   </div>
                 </div>
                 <div style={{display:"flex",flexDirection:"column",alignItems:"flex-end",gap:12}}>
-                  <LuxTog on={sc.on} onToggle={()=>updateSchedules(current=>current.map(x=>x.id===sc.id?{...x,on:!x.on}:x))}/>
+                  <LuxTog on={sc.on} onToggle={()=>setSched(ss=>ss.map(x=>x.id===sc.id?{...x,on:!x.on}:x))}/>
                   <div style={{fontSize:10,color:C.bronzeDim,background:C.surface2,padding:"5px 10px",borderRadius:20,border:`1px solid ${C.border2}`,display:"flex",alignItems:"center",gap:5}}><SceneIcon scene={scene} size={15} color={C.bronzeDim}/>{scene?.name}</div>
                 </div>
               </div>
             </div>
           );
         })}
-        <button onClick={addRoutine} style={{padding:"16px",background:"transparent",border:`1px dashed ${C.border2}`,borderRadius:18,color:C.textDim,fontSize:11,cursor:"pointer",letterSpacing:0.5,fontFamily:"inherit",fontWeight:400,width:"100%",marginTop:4}}>+ Add routine</button>
+        <button style={{padding:"16px",background:"transparent",border:`1px dashed ${C.border2}`,borderRadius:18,color:C.textDim,fontSize:11,cursor:"pointer",letterSpacing:0.5,fontFamily:"inherit",fontWeight:400,width:"100%",marginTop:4}}>+ Add routine</button>
       </div>
     </div>
   );
@@ -1218,10 +1206,7 @@ function ScheduleScreen({schedules,setSched,notify,onSync}){
 // ═══════════════════════════════════════════════════════════
 //  SETTINGS
 // ═══════════════════════════════════════════════════════════
-function SettingsScreen({zones,angle,locked,setLocked,weatherAuto,setWA,sunriseMode,setSunrise,tenant,onLogout,deviceState,scenes,onSaveScene}){
-  const [sceneId,setSceneId]=useState(scenes[0]?.id||"");
-  const scene=scenes.find(item=>item.id===sceneId)||scenes[0];
-  const edit=patch=>onSaveScene(current=>({...current,[scene.id]:{...current[scene.id],...patch}}));
+function SettingsScreen({zones,angle,locked,setLocked,weatherAuto,setWA,sunriseMode,setSunrise,tenant,onLogout,deviceState}){
   return(
     <div style={{paddingBottom:100}}>
       <ScrHeader title="Settings"/>
@@ -1241,23 +1226,6 @@ function SettingsScreen({zones,angle,locked,setLocked,weatherAuto,setWA,sunriseM
           <SR label="Weather response" desc="Auto rain & wind control"><LuxTog on={weatherAuto} onToggle={()=>setWA(!weatherAuto)}/></SR>
           <SR label="Sunrise mode" desc="Open at dawn gradually"><LuxTog on={sunriseMode} onToggle={()=>setSunrise(v=>!v)}/></SR>
         </div>
-        {scene&&<div style={{marginTop:22,paddingTop:20,borderTop:`1px solid ${C.border}`}}>
-          <div style={{fontSize:9,letterSpacing:.5,color:C.textDim,marginBottom:12}}>SCENE CUSTOMIZATION</div>
-          <select value={scene.id} onChange={event=>setSceneId(event.target.value)} style={{...iSty,marginBottom:12}}>{scenes.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}</select>
-          <div style={{background:C.surface,border:`1px solid ${C.border}`,borderRadius:14,padding:"14px 16px"}}>
-            <ISli label="Roof angle" value={scene.angle} min={0} max={85} onChange={value=>edit({angle:value})} color={C.bronze} unit="°"/>
-            <SR label="Heater" desc="Use heater in this scene"><LuxTog on={scene.heaterOn} onToggle={()=>edit({heaterOn:!scene.heaterOn})}/></SR>
-            {scene.heaterOn&&<ISli label="Heater temperature" value={scene.heaterTemp} min={15} max={35} onChange={value=>edit({heaterTemp:value})} color="#f97316" unit="°C"/>}
-            <SR label="Normal lights" desc="Warm-white brightness"><LuxTog on={scene.lightsOn} onToggle={()=>edit({lightsOn:!scene.lightsOn})}/></SR>
-            {scene.lightsOn&&<ISli label="Light level" value={scene.brightness} min={0} max={100} onChange={value=>edit({brightness:value})} color={C.bronze} unit="%"/>}
-            <SR label="RGB lights" desc="Colour lighting"><LuxTog on={scene.rgbOn} onToggle={()=>edit({rgbOn:!scene.rgbOn})}/></SR>
-            {scene.rgbOn&&<ISli label="RGB level" value={scene.rgbLevel} min={0} max={100} onChange={value=>edit({rgbLevel:value})} color="#38bdf8" unit="%"/>}
-            <SR label="Weather control" desc="Rain close and wind relief"><LuxTog on={scene.weather} onToggle={()=>edit({weather:!scene.weather})}/></SR>
-            <SR label="Music" desc="Use music with this scene"><LuxTog on={scene.musicOn} onToggle={()=>edit({musicOn:!scene.musicOn})}/></SR>
-            {scene.musicOn&&<ISli label="Music level" value={scene.volume} min={0} max={100} onChange={value=>edit({volume:value})} color="#a78bfa" unit="%"/>}
-            <div style={{fontSize:10,color:"#4ade80",marginTop:10}}>Changes save automatically for this scene.</div>
-          </div>
-        </div>}
         <button aria-label="Log out of Atea Automation" onClick={onLogout} style={{width:"100%",marginTop:28,padding:"15px",background:"rgba(239,68,68,0.06)",border:"1px solid rgba(239,68,68,0.22)",borderRadius:14,color:"#efaaa2",fontSize:12,cursor:"pointer",fontFamily:"inherit",letterSpacing:0.5,fontWeight:500}}>Log Out</button>
         <div style={{textAlign:"center",marginTop:16,fontSize:9,color:"#2a2826",letterSpacing:0.5}}>ATEA AUTOMATION · v1.0</div>
       </div>
@@ -1273,7 +1241,6 @@ function InstallerApp({onBack}) {
   const [zones,setZones]=useState([{name:"Zone 1",on:true},{name:"Zone 2",on:true},{name:"Zone 3",on:false},{name:"Zone 4",on:false}]);
   const [windOn,setWindOn]=useState(false);
   const [windThr,setWindThr]=useState(40);
-  const [windCalSpeed,setWindCalSpeed]=useState(40);
   const [relief,setRelief]=useState(70);
   const [heaterOn,setHOn]=useState(true);
   const [warmWhiteOn,setWarmWhiteOn]=useState(true);
@@ -1283,8 +1250,6 @@ function InstallerApp({onBack}) {
   const [showWifiPassword,setShowWifiPassword]=useState(false);
   const [provisioningBusy,setProvisioningBusy]=useState(false);
   const [testResults,setTests]=useState({});
-  const [calibration,setCalibration]=useState({});
-  const [lightTestOn,setLightTestOn]=useState(false);
   const [toast,setToast]=useState(null);
   const [deviceState,setDeviceState]=useState({connection:"unconfigured"});
   const [bleState,setBleState]=useState({status:"idle"});
@@ -1306,11 +1271,7 @@ function InstallerApp({onBack}) {
     try{await bleProvisioningService.scanForDevices();}
     catch(error){notify(error instanceof Error?error.message:"Bluetooth scan failed");}
   };
-  const sendInstallerCommand=(command)=>void (
-    bleConnected
-      ? bleProvisioningService.sendInstallerTest(command)
-      : mqttDeviceService.send(command)
-  ).catch((error)=>notify(error instanceof Error?error.message:"Installer test command failed"));
+  const sendInstallerCommand=(command)=>void mqttDeviceService.send(command).catch((error)=>notify(error.message));
   const bleStageOrder=["scanning","selected","connecting","verifying"];
   const visibleBleStage=bleState.status==="error"?bleState.failedStage:bleState.status;
   const bleStageIndex=bleStageOrder.indexOf(visibleBleStage);
@@ -1330,32 +1291,12 @@ function InstallerApp({onBack}) {
   const canConnect=!provisioningBusy&&!bleBusy;
   const wifiOk=deviceState.connection==="online";
   const hardwareMode=bleState.lastMessage?.hardwareMode||deviceState.hardwareMode;
-  const c6HBridge=hardwareMode==="prototype-hbridge";
-  const updateZoneName=(index,name)=>{
-    setZones(current=>{
-      const next=current.map((item,i)=>i===index?{...item,name}:item);
-      try{localStorage.setItem(ZONE_NAMES_KEY,JSON.stringify(next.map(item=>item.name)));}catch{}
-      return next;
-    });
-  };
+  const prototypeHBridge=hardwareMode==="prototype-hbridge";
+  useEffect(()=>{if(prototypeHBridge)setZones(current=>current.map((item,index)=>index===0?item:{...item,on:false}));},[prototypeHBridge]);
 
-  const STEPS=["Connect","Zones","Safety","Travel Test","WiFi","Signoff"];
-  const canNext=()=>{if(step===0)return bleConnected;if(step===4)return wifiOk;return true;};
+  const STEPS=["Connect","Zones","Safety","Calibrate","Test","WiFi","Handoff"];
+  const canNext=()=>{if(step===0)return bleConnected;if(step===5)return wifiOk;return true;};
   const enabled=zones.filter(z=>z.on);
-  const setCalibrationPoint=async(index,point)=>{
-    try{
-      await bleProvisioningService.sendInstallerTest({cmd:"calibrate",zone:index+1,point});
-      setCalibration(current=>({...current,[index]:{...current[index],[point]:true}}));
-      notify(`${zones[index].name} ${point==="open"?"100":"0"}% endpoint saved`);
-    }catch(error){notify(error instanceof Error?error.message:"Could not save calibration point");}
-  };
-  const approveCalibration=async(index)=>{
-    const item=calibration[index];
-    if(!item?.open||!item?.close){notify("Set both 100% and 0% before approving");return;}
-    setCalibration(current=>({...current,[index]:{...current[index],approved:true}}));
-    setTests(current=>({...current,[index]:"pass"}));
-    notify(`${zones[index].name} calibration approved`);
-  };
   const leaveInstaller=()=>onBack();
   const changeInstallerDevice=async()=>{
     setProvisioningBusy(true);
@@ -1447,7 +1388,7 @@ function InstallerApp({onBack}) {
             </div>}
             {bleState.error&&<div style={{color:"#f87171",fontSize:10,lineHeight:1.5,marginTop:10}}>{bleState.error}</div>}
             {bleConnected&&<>
-              <InfoCard rows={[{l:"Device",v:bleState.lastMessage?.deviceId||bleState.device?.name||"ATEA ESP32",c:"#c4a87a"},{l:"Transport",v:"Encrypted Bluetooth LE",c:"#0ea5e9"},{l:"Hardware",v:hardwareMode==="prototype-hbridge"?"HC-160A controller":hardwareMode==="full"?"Full roof I/O":"Network-only safe mode",c:hardwareMode==="network-only"?"#f59e0b":"#22c55e"}]}/>
+              <InfoCard rows={[{l:"Device",v:bleState.lastMessage?.deviceId||bleState.device?.name||"ATEA ESP32",c:"#c4a87a"},{l:"Transport",v:"Encrypted Bluetooth LE",c:"#0ea5e9"},{l:"Hardware",v:hardwareMode==="prototype-hbridge"?"C6 H-bridge bench mode":hardwareMode==="full"?"Full roof I/O":"Network-only safe mode",c:hardwareMode==="network-only"?"#f59e0b":"#22c55e"}]}/>
               <button onClick={changeInstallerDevice} disabled={provisioningBusy} className="atea-installer-secondary-action">Change control box</button>
             </>}
           </div>
@@ -1463,9 +1404,9 @@ function InstallerApp({onBack}) {
                     <div style={{width:30,height:30,borderRadius:8,background:z.on?"#c4a87a18":"#1e293b",border:`1px solid ${z.on?"#c4a87a33":"#334155"}`,display:"flex",alignItems:"center",justifyContent:"center",color:z.on?"#c4a87a":C.textDim,fontSize:11,fontWeight:400}}>Z{i+1}</div>
                     <span style={{color:C.text,fontSize:13,fontWeight:400}}>{z.name}</span>
                   </div>
-                  <LuxTog on={z.on} onToggle={()=>setZones(zz=>zz.map((x,j)=>j===i?{...x,on:!x.on}:x))}/>
+                  {prototypeHBridge&&i>0?<span style={{fontSize:9,color:C.textDim}}>Unavailable in C6 bench mode</span>:<LuxTog on={z.on} onToggle={()=>setZones(zz=>zz.map((x,j)=>j===i?{...x,on:!x.on}:x))}/>} 
                 </div>
-                {z.on&&<input value={z.name} onChange={e=>updateZoneName(i,e.target.value)} style={{...iSty,background:"#111110",border:`1px solid #2a2826`,color:C.text}}/>}
+                {z.on&&<input value={z.name} onChange={e=>setZones(zz=>zz.map((x,j)=>j===i?{...x,name:e.target.value}:x))} style={{...iSty,background:"#111110",border:`1px solid #2a2826`,color:C.text}}/>}
               </div>
             ))}
           </div>
@@ -1488,15 +1429,8 @@ function InstallerApp({onBack}) {
               </div>
               {windOn&&(
                 <>
-                  <div style={{background:"#111110",border:"1px solid #2a2826",borderRadius:12,padding:"12px",marginBottom:10}}>
-                    <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:10,marginBottom:8}}><div><div style={{color:C.text,fontSize:12}}>Wind protection speed</div><div style={{color:C.textDim,fontSize:10,marginTop:3}}>Enter the approved trip speed</div></div><span style={{color:C.bronze,fontSize:12}}>{windThr} km/h</span></div>
-                    <div style={{display:"flex",gap:8}}>
-                      <input type="number" min="20" max="80" step="1" value={windCalSpeed} onChange={event=>setWindCalSpeed(Math.max(20,Math.min(80,Number(event.target.value)||20)))} style={{...iSty,flex:1,padding:"10px 12px"}}/>
-                      <button onClick={()=>{setWindThr(windCalSpeed);notify(`Wind protection set to ${windCalSpeed} km/h`);}} style={{background:"#c4a87a18",border:"1px solid #c4a87a55",borderRadius:10,padding:"0 13px",color:C.bronze,fontSize:10,fontFamily:"inherit"}}>Set speed</button>
-                    </div>
-                  </div>
+                  <ISli label="Wind Threshold" value={windThr} min={20} max={80} onChange={setWindThr} color="#c4a87a" unit=" km/h"/>
                   <ISli label="Relief Angle" value={relief} min={50} max={85} onChange={setRelief} color="#c4a87a" unit="°"/>
-                  <div style={{background:"#2a1717",border:"1px solid #ef444455",borderRadius:10,padding:"11px 12px",marginBottom:10,fontSize:10,color:"#fca5a5",lineHeight:1.55}}>Wind sensor calibration and protection settings must be reviewed by a suitably approved engineer. Seek professional advice before commissioning or changing this value.</div>
                   <div style={{background:"#1c1008",border:"1px solid #c4a87a22",borderRadius:10,padding:"12px",marginTop:4}}>
                     <div style={{color:"#c4a87a",fontSize:10,marginBottom:8,letterSpacing:0.5}}>CONFLICT RESOLUTION</div>
                     {[{c:"Rain only",r:"→ Close all zones",col:"#60a5fa"},{c:"Wind only",r:`→ Open ${relief}°`,col:"#c4a87a"},{c:"Wind + Rain",r:`→ WIND WINS · ${relief}°`,col:"#f87171"},{c:"Neither",r:"→ Manual control",col:"#22c55e"}].map(r=>(
@@ -1523,15 +1457,29 @@ function InstallerApp({onBack}) {
             </div>
           </div>
         )}
-        {/* Step 3 - Travel test and limits */}
+        {/* Step 3 - Calibrate */}
         {step===3&&(
           <div style={{animation:"fadeUp 0.3s ease"}}>
-            <IH title="Travel Test" sub="Open, close, set the limits, then approve"/>
-            {c6HBridge&&<div style={{background:"#1c1008",border:"1px solid #f59e0b44",borderRadius:12,padding:"12px",marginBottom:12,fontSize:10,color:"#fbbf24",lineHeight:1.6}}>Timed travel setup: close fully and tap Set 0%, then hold Open until fully open and release. Tap Set 100% to save the measured travel time. Keep the actuator unloaded and stop immediately if it stalls or heats.</div>}
-            <div style={{background:"#1a1917",border:"1px solid #2a2826",borderRadius:14,padding:"14px 16px",marginBottom:10,display:"flex",alignItems:"center",justifyContent:"space-between",gap:12}}>
-              <div><div style={{color:C.text,fontSize:13}}>Lighting test</div><div style={{color:C.textDim,fontSize:10,marginTop:3}}>Verify the connected 24 V lights before Wi‑Fi setup</div></div>
-              <button onClick={()=>{const next=!lightTestOn;setLightTestOn(next);sendInstallerCommand({cmd:"led",on:next,brightness:153,r:255,g:190,b:120});notify(next?"Lights on":"Lights off");}} style={{background:lightTestOn?"#c4a87a22":"#111110",border:`1px solid ${lightTestOn?"#c4a87a66":"#2a2826"}`,borderRadius:20,padding:"9px 14px",color:lightTestOn?C.bronze:C.textDim,fontSize:10,fontFamily:"inherit"}}>{lightTestOn?"ON":"OFF"}</button>
-            </div>
+            <IH title="Calibration" sub="LINAK LA25 stroke limits · violet wire feedback"/>
+            {prototypeHBridge?<div style={{background:"#1c1008",border:"1px solid #f59e0b44",borderRadius:12,padding:"14px",fontSize:11,color:"#fbbf24",lineHeight:1.7}}>C6 bench mode has no position-feedback input. Intermediate positions and automatic calibration are disabled; only short OPEN/CLOSE jogs are permitted.</div>:<>
+              <div style={{background:"#0d1420",border:"1px solid #c4a87a22",borderRadius:12,padding:"10px 14px",marginBottom:14,fontSize:11,color:C.textDim,lineHeight:1.6}}>Violet wire = 0–10V position feedback via voltage divider (10kΩ + 3.3kΩ). Full retract = 0V, full extend = 10V.</div>
+              {enabled.map((z,i)=>(
+              <div key={i} style={{background:"#1a1917",border:"1px solid #c4a87a22",borderRadius:14,padding:"14px 16px",marginBottom:10}}>
+                <div style={{color:C.text,fontSize:13,fontWeight:400,marginBottom:12}}>{z.name}</div>
+                <div style={{display:"flex",justifyContent:"space-between",background:"#0a0908",borderRadius:8,padding:"8px 10px",fontSize:10}}>
+                  <span style={{color:C.textDim}}>Feedback</span>
+                  <span style={{color:"#a855f7"}}>{Number.isFinite(deviceState.zones?.find(item=>item.index===i+1)?.feedback)?`${deviceState.zones.find(item=>item.index===i+1).feedback.toFixed(1)}°`:"Waiting for hardware"}</span>
+                </div>
+              </div>
+              ))}
+            </>}
+          </div>
+        )}
+        {/* Step 4 - Test */}
+        {step===4&&(
+          <div style={{animation:"fadeUp 0.3s ease"}}>
+            <IH title="Actuator Test" sub="Test full travel — confirm before handoff"/>
+            {prototypeHBridge&&<div style={{background:"#1c1008",border:"1px solid #f59e0b44",borderRadius:12,padding:"12px",marginBottom:12,fontSize:10,color:"#fbbf24",lineHeight:1.6}}>Bench mode jogs for no more than 1.5 seconds. Keep the actuator disconnected until bridge direction and stop behaviour are confirmed; mark Pass only after observing the bridge safely.</div>}
             {enabled.map((z,i)=>{
               const r=testResults[i];
               return(
@@ -1543,23 +1491,19 @@ function InstallerApp({onBack}) {
                     </div>
                     <span style={{color:r==="pass"?"#22c55e":r==="running"?"#c4a87a":C.textDim,fontSize:11}}>{r==="pass"?"✓ Pass":r==="running"?"Testing…":"Untested"}</span>
                   </div>
-                  <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10}}>
-                    <ActionBtn label="Open" icon={IconArrowUp} onPressStart={()=>{sendInstallerCommand({cmd:"louver",zone:i+1,open:true,angle:85});notify(`${z.name} opening`);}} onPressEnd={()=>sendInstallerCommand({cmd:"stop",zone:i+1})}/>
-                    <ActionBtn label="Close" icon={IconArrowDown} onPressStart={()=>{sendInstallerCommand({cmd:"louver",zone:i+1,open:false,angle:0});notify(`${z.name} closing`);}} onPressEnd={()=>sendInstallerCommand({cmd:"stop",zone:i+1})}/>
+                  <div style={{display:"flex",gap:6}}>
+                    <button onClick={()=>{if(prototypeHBridge){setTests(p=>({...p,[i]:"pass"}));notify(`${z.name} marked as manually observed`);return;}const live=deviceState.zones?.find(item=>item.index===i+1);sendInstallerCommand({cmd:"ping"});setTests(p=>({...p,[i]:live?.feedbackAvailable&&Number.isFinite(live.feedback)?"pass":undefined}));notify(live?.feedbackAvailable?`${z.name} feedback received`:`${z.name} has not reported real feedback`);}} style={{flex:2,background:r==="pass"?"#14532d22":"#111110",border:`1px solid ${r==="pass"?"#22c55e33":"#2a2826"}`,borderRadius:9,padding:"8px",color:r==="pass"?"#22c55e":C.textDim,fontSize:10,cursor:"pointer",fontFamily:"inherit"}}>{r==="pass"?"✓ Pass":prototypeHBridge?"Mark observed pass":"Check feedback"}</button>
+                    <button onClick={()=>{sendInstallerCommand({cmd:"louver",zone:i+1,open:true,angle:85});notify(`${z.name} opening jog…`);}} style={{flex:1,background:"#111110",border:"1px solid #2a2826",borderRadius:9,padding:"8px",color:"#22d3ee",fontSize:10,cursor:"pointer",fontFamily:"inherit"}}>Open</button>
+                    <button onClick={()=>{sendInstallerCommand({cmd:"stop",zone:i+1});notify(`${z.name} stopped`);}} style={{flex:1,background:"#2a1717",border:"1px solid #ef444455",borderRadius:9,padding:"8px",color:"#fca5a5",fontSize:10,cursor:"pointer",fontFamily:"inherit"}}>STOP</button>
+                    <button onClick={()=>{sendInstallerCommand({cmd:"louver",zone:i+1,open:false,angle:0});notify(`${z.name} closing jog…`);}} style={{flex:1,background:"#111110",border:"1px solid #2a2826",borderRadius:9,padding:"8px",color:"#f87171",fontSize:10,cursor:"pointer",fontFamily:"inherit"}}>Close</button>
                   </div>
-                  <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:6,marginTop:9}}>
-                    <button onClick={()=>setCalibrationPoint(i,"open")} style={{background:r==="pass"?"#14532d22":"#111110",border:"1px solid #2a2826",borderRadius:9,padding:"9px 4px",color:"#22d3ee",fontSize:10,fontFamily:"inherit"}}>{calibration[i]?.open?"✓ 100% set":"Set 100% open"}</button>
-                    <button onClick={()=>setCalibrationPoint(i,"close")} style={{background:r==="pass"?"#14532d22":"#111110",border:"1px solid #2a2826",borderRadius:9,padding:"9px 4px",color:"#f87171",fontSize:10,fontFamily:"inherit"}}>{calibration[i]?.close?"✓ 0% set":"Set 0% closed"}</button>
-                  </div>
-                  <ActionBtn label="STOP" tone="stop" fullWidth onClick={()=>{sendInstallerCommand({cmd:"stop",zone:i+1});notify(`${z.name} emergency stop`);}}/>
-                  <button onClick={()=>approveCalibration(i)} disabled={!calibration[i]?.open||!calibration[i]?.close||calibration[i]?.approved} style={{width:"100%",marginTop:9,background:calibration[i]?.approved?"#14532d22":"#c4a87a18",border:`1px solid ${calibration[i]?.approved?"#22c55e55":"#c4a87a55"}`,borderRadius:9,padding:"12px",color:calibration[i]?.approved?"#4ade80":C.bronze,fontSize:11,fontFamily:"inherit",opacity:(!calibration[i]?.open||!calibration[i]?.close)?0.45:1}}>{calibration[i]?.approved?"✓ Travel limits approved":"Approve travel limits"}</button>
                 </div>
               );
             })}
           </div>
         )}
-        {/* Step 4 - WiFi */}
-        {step===4&&(
+        {/* Step 5 - WiFi */}
+        {step===5&&(
           <div style={{animation:"fadeUp 0.3s ease"}}>
             <IH title="Homeowner WiFi" sub="Send the home network directly to the control box over Bluetooth"/>
             <div style={{background:"#1a1917",border:"1px solid #2a2826",borderRadius:14,padding:"16px",marginBottom:12}}>
@@ -1578,13 +1522,13 @@ function InstallerApp({onBack}) {
             {deviceState.connectionError&&<div style={{color:"#f87171",fontSize:10,lineHeight:1.5,marginTop:10}}>{deviceState.connectionError}</div>}
           </div>
         )}
-        {/* Step 5 - Signoff */}
-        {step===5&&(
+        {/* Step 6 - Handoff */}
+        {step===6&&(
           <div style={{animation:"fadeUp 0.3s ease"}}>
             <IH title="Installation Complete" sub="Review · lock installer settings · hand off"/>
             <InfoCard title="✓ Summary" color="#22c55e" rows={[{l:"Device",v:deviceState.deviceId||bleState.lastMessage?.deviceId||"Not connected"},{l:"Active Zones",v:enabled.map(z=>z.name).join(", ")||"None"},{l:"Wind Sensor",v:windOn?`On · ${windThr}km/h`:"Not installed"},{l:"Rain Sensor",v:"Active · auto-close"},{l:"Heater",v:heaterOn?"Bromac 230V":"Disabled"},{l:"Warm white",v:warmWhiteOn?"Installed":"Disabled"},{l:"RGB colour",v:rgbOn?"Installed":"Disabled"},{l:"WiFi",v:wifiOk?"Connected":"⚠ Not verified"},{l:"Cloud",v:wifiOk?"Atea · Live":"Offline"}]}/>
-            <div style={{background:"#0b2114",border:"1px solid #22c55e66",borderRadius:12,padding:"13px 14px",marginTop:12,fontSize:11,color:"#86efac",lineHeight:1.6,display:"flex",gap:9,alignItems:"flex-start",fontWeight:600}}><IconShieldCheck size={22} stroke={1.8} color="#4ade80"/><span>INSTALLER SETTINGS LOCKED<br/><span style={{fontSize:10,fontWeight:400,color:"#86efac"}}>Homeowner can only rename zones and control devices.</span></span></div>
-            <button onClick={completeHandoff} disabled={!wifiOk||provisioningBusy} style={{...iBtn("#22c55e"),color:"#86efac",fontWeight:500,marginTop:14,opacity:wifiOk?1:.45}}>Lock Setup & Hand Off</button>
+            <div style={{background:"#0d1420",border:"1px solid #c4a87a22",borderRadius:12,padding:"12px 14px",marginTop:12,fontSize:11,color:C.textDim,lineHeight:1.6,display:"flex",gap:9,alignItems:"center"}}><IconShieldCheck size={22} stroke={1.6} color={C.bronze}/>Installer settings locked. Homeowner can only rename zones and control devices.</div>
+            <button onClick={completeHandoff} disabled={!wifiOk||provisioningBusy} style={{...iBtn("#22c55e"),color:"#000",fontWeight:400,marginTop:14,opacity:wifiOk?1:.45}}>Lock Setup & Hand Off</button>
             <button onClick={leaveInstaller} style={{width:"100%",marginTop:10,padding:"13px",background:"transparent",border:`1px solid ${C.border}`,borderRadius:12,color:C.textDim,fontSize:12,cursor:"pointer",fontFamily:"inherit"}}>Back to Login</button>
           </div>
         )}
@@ -1606,13 +1550,13 @@ function Card({children}){return<div style={{background:"linear-gradient(145deg,
 function LuxTog({on,onToggle,label="Toggle setting"}){return<button type="button" aria-label={label} aria-pressed={on} onClick={onToggle} style={{width:46,height:26,border:"none",padding:0,borderRadius:13,background:on?C.bronzeDim:"#2a2826",position:"relative",cursor:"pointer",transition:"background 0.3s cubic-bezier(.4,0,.2,1)",flexShrink:0}}><span aria-hidden="true" style={{display:"block",width:20,height:20,borderRadius:"50%",background:on?"white":"#5a5450",position:"absolute",top:3,left:on?23:3,transition:"left 0.3s cubic-bezier(.4,0,.2,1)",boxShadow:on?"0 1px 6px rgba(0,0,0,0.35)":"none"}}/></button>;}
 function SR({label,desc,children}){return<div style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"14px 0",borderBottom:`1px solid ${C.border}`}}><div><div style={{fontSize:13,color:C.text,fontWeight:400,letterSpacing:0.2}}>{label}</div>{desc&&<div style={{fontSize:10,color:C.textDim,marginTop:3,fontWeight:400}}>{desc}</div>}</div>{children}</div>;}
 function StatPill({label,value,alert,active,onClick}){const Tag=onClick?"button":"div";return <Tag type={onClick?"button":undefined} onClick={onClick} aria-label={onClick?`${label}: ${value}`:undefined} style={{flex:1,background:active?"linear-gradient(145deg,rgba(196,168,122,.18),rgba(92,67,42,.12))":alert?"rgba(196,168,122,0.07)":C.surface,border:`1px solid ${active?C.bronze:alert?C.bronzeDim+"44":C.border}`,borderRadius:14,padding:"10px 8px",textAlign:"center",fontFamily:"inherit",cursor:onClick?"pointer":"default",boxShadow:active?"0 8px 24px rgba(196,168,122,.12)":"none",transition:"all .18s ease"}}><div style={{fontSize:8,color:active?C.bronze:C.textDim,letterSpacing:0.2,marginBottom:4}}>{label.toUpperCase()}</div><div style={{fontSize:12,color:active||alert?C.bronze:C.textMid,fontWeight:400}}>{value}</div></Tag>;}
-function ActionBtn({label,icon:Icon,onClick,onPressStart,onPressEnd,tone,fullWidth=false}){
+function ActionBtn({label,icon:Icon,onClick,onPressStart,onPressEnd,tone}){
   const stop=tone==="stop",hold=Boolean(onPressStart),[pressed,setPressed]=useState(false),pressedRef=useRef(false);
   const start=event=>{if(!hold||pressedRef.current)return;event.preventDefault();event.currentTarget.setPointerCapture?.(event.pointerId);pressedRef.current=true;setPressed(true);vibrate(12);onPressStart();};
   const end=event=>{if(!hold||!pressedRef.current)return;pressedRef.current=false;setPressed(false);onPressEnd?.();try{event.currentTarget.releasePointerCapture?.(event.pointerId);}catch{}}
   const keyDown=event=>{if(hold&&(event.key===" "||event.key==="Enter")){event.preventDefault();if(!pressedRef.current){pressedRef.current=true;setPressed(true);vibrate(12);onPressStart();}}};
   const keyUp=event=>{if(hold&&(event.key===" "||event.key==="Enter")&&pressedRef.current){event.preventDefault();pressedRef.current=false;setPressed(false);onPressEnd?.();}};
-  return <button aria-label={hold?`Hold to ${label.toLowerCase()}, release to stop`:label} onClick={hold?undefined:onClick} onPointerDown={start} onPointerUp={end} onPointerCancel={end} onLostPointerCapture={end} onKeyDown={keyDown} onKeyUp={keyUp} style={{flex:1,width:fullWidth?"100%":undefined,background:pressed?"linear-gradient(145deg,#4a3a29,#21170f)":stop?"linear-gradient(145deg,#5b1717,#250909)":"linear-gradient(145deg,#191816,#0b0b0a)",border:`1px solid ${pressed?"#c4a87a":stop?"#8f2626":C.border}`,borderRadius:16,padding:"14px 8px",cursor:"pointer",display:"flex",flexDirection:"column",alignItems:"center",gap:7,transition:"all 0.12s cubic-bezier(.4,0,.2,1)",fontFamily:"inherit",boxShadow:pressed?"inset 0 4px 12px rgba(0,0,0,.6),0 0 0 2px rgba(196,168,122,.12)":stop?"0 10px 28px rgba(120,20,20,0.35)":"0 10px 25px rgba(0,0,0,.32)",transform:pressed?"translateY(2px) scale(.98)":"none",touchAction:"none"}}>{Icon&&<Icon size={24} stroke={1.8} color={stop?"#ff8a8a":pressed?C.bronze:C.textMid}/>}<span style={{fontSize:stop?14:12,letterSpacing:0.45,color:stop?"#ff8a8a":pressed?C.bronze:C.textMid,fontWeight:600}}>{hold?(pressed?"RELEASE TO STOP":`HOLD TO ${label.toUpperCase()}`):label.toUpperCase()}</span></button>;
+  return <button aria-label={hold?`Hold to ${label.toLowerCase()}, release to stop`:label} onClick={hold?undefined:onClick} onPointerDown={start} onPointerUp={end} onPointerCancel={end} onLostPointerCapture={end} onKeyDown={keyDown} onKeyUp={keyUp} style={{flex:1,background:pressed?"linear-gradient(145deg,#4a3a29,#21170f)":stop?"linear-gradient(145deg,#b49164,#765536)":"linear-gradient(145deg,#191816,#0b0b0a)",border:`1px solid ${pressed||stop?"#c4a87a":C.border}`,borderRadius:16,padding:"14px 8px",cursor:"pointer",display:"flex",flexDirection:"column",alignItems:"center",gap:7,transition:"all 0.12s cubic-bezier(.4,0,.2,1)",fontFamily:"inherit",boxShadow:pressed?"inset 0 4px 12px rgba(0,0,0,.6),0 0 0 2px rgba(196,168,122,.12)":stop?"0 10px 28px rgba(138,110,80,0.28)":"0 10px 25px rgba(0,0,0,.32)",transform:pressed?"translateY(2px) scale(.98)":"none",touchAction:"none"}}><Icon size={24} stroke={1.8} color={stop?"#090807":pressed?C.bronze:C.textMid}/><span style={{fontSize:12,letterSpacing:0.45,color:stop?"#090807":pressed?C.bronze:C.textMid,fontWeight:500}}>{hold?(pressed?"RELEASE TO STOP":`HOLD TO ${label.toUpperCase()}`):label.toUpperCase()}</span></button>;
 }
 function Toast({msg}){return<div className="atea-toast" style={{position:"fixed",bottom:110,left:"50%",transform:"translateX(-50%)",background:"rgba(26,25,23,0.97)",backdropFilter:"blur(20px)",border:`1px solid ${C.border2}`,color:C.textMid,fontSize:11,padding:"10px 22px",borderRadius:24,letterSpacing:0.5,zIndex:999,whiteSpace:"nowrap",animation:"fadeUp 0.3s ease",fontFamily:"var(--font-ui)"}}>{msg}</div>;}
 function InfoCard({rows,title,color}){return<div className="atea-installer-info" style={{background:"#0a0908",border:`1px solid ${color?color+"33":C.border}`,borderRadius:14,overflow:"hidden",marginTop:12}}>{title&&<div style={{background:`${color}14`,borderBottom:`1px solid ${color}22`,padding:"8px 14px",color,fontSize:11,fontWeight:400,letterSpacing:0.5}}>{title}</div>}{rows.map((r,i)=><div className="atea-installer-info__row" key={i} style={{display:"flex",justifyContent:"space-between",padding:"10px 14px",borderBottom:i<rows.length-1?"1px solid #111110":"none"}}><span className="atea-installer-info__label" style={{color:C.textDim,fontSize:12,fontWeight:400}}>{r.l}</span><span className="atea-installer-info__value" style={{color:r.c||C.textMid,fontSize:12,fontWeight:400}}>{r.v}</span></div>)}</div>;}
@@ -1643,7 +1587,4 @@ function GS(){return<style>{`
   @keyframes ringPulse{0%,100%{opacity:0.3}50%{opacity:0.7}}
   @keyframes weatherSwap{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:translateY(0)}}
   @keyframes shake{0%,100%{transform:translateX(0)}25%{transform:translateX(-8px)}75%{transform:translateX(8px)}}
-  .target-center-hit{-webkit-tap-highlight-color:transparent;appearance:none;outline:none;transform:translate(-50%,-50%);transition:background .16s ease,box-shadow .16s ease,transform .16s ease;}
-  .target-center-hit:focus{outline:none;}
-  .target-center-hit:active{background:rgba(196,168,122,.12);box-shadow:inset 0 0 0 2px rgba(196,168,122,.72),0 0 18px rgba(196,168,122,.22);transform:translate(-50%,-50%) scale(.94);}
 `}</style>;}

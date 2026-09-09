@@ -72,6 +72,7 @@ class BleProvisioningService {
   private discoveredDevices = new Map<string, BleDevice>();
   private state: BleProvisioningState = { status: "idle" };
   private listeners = new Set<StateListener>();
+  private testQueue: Promise<void> = Promise.resolve();
   private waiters = new Map<
     string,
     { resolve: (message: BleProvisioningMessage) => void; reject: (error: Error) => void; timer: number }
@@ -261,7 +262,11 @@ class BleProvisioningService {
   }
 
   async sendInstallerTest(command: Record<string, unknown>) {
-    return this.sendAndWait("test", { op: "test", ...command });
+    const task = this.testQueue.then(() =>
+      this.sendAndWait("test", { op: "test", ...command }),
+    );
+    this.testQueue = task.then(() => undefined, () => undefined);
+    return task;
   }
 
   async handoff() {
