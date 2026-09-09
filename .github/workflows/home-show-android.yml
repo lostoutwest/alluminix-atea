@@ -27,4 +27,4 @@ jobs:
       - run: chmod +x android/gradlew
       - name: Compile debug Android app
         working-directory: android
-        run: ./gradlew assembleDebug
+        run: ./gradlew -Dorg.gradle.java.home="$JAVA_HOME" assembleDebug
