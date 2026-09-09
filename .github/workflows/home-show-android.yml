@@ -1,0 +1,30 @@
+name: Home Show Android Check
+
+on:
+  push:
+    branches: [codex/home-show-showcase]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - run: npm ci
+      - name: Build web app without credentials
+        run: npm run build
+      - run: npx cap sync android
+      - run: chmod +x android/gradlew
+      - name: Compile debug Android app
+        working-directory: android
+        run: ./gradlew -Dorg.gradle.java.home="$JAVA_HOME" assembleDebug
