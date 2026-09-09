@@ -203,6 +203,9 @@ const int PIN_STATUS_LED = 2;    // Onboard LED
 #ifndef ATEA_C6_HBRIDGE_ARMED
 #define ATEA_C6_HBRIDGE_ARMED 0
 #endif
+#ifndef ATEA_C6_BTS7960_ARMED
+#define ATEA_C6_BTS7960_ARMED 0
+#endif
 
 // ── STATE STRUCTURES ───────────────────────────────────────────
 struct ZoneState {
@@ -317,16 +320,19 @@ int8_t wallAction = 0;
 // Full roof I/O remains S3-only. The C6 build enables only the isolated
 // HC-160A actuator/light bench channels; sensors and heater stay disabled.
 #if defined(CONFIG_IDF_TARGET_ESP32C6)
-constexpr bool PROTOTYPE_HBRIDGE = ATEA_C6_HBRIDGE_ARMED == 1;
+constexpr bool PROTOTYPE_BTS7960 = ATEA_C6_BTS7960_ARMED == 1;
+constexpr bool PROTOTYPE_HBRIDGE = ATEA_C6_HBRIDGE_ARMED == 1 || PROTOTYPE_BTS7960;
 constexpr bool FULL_HARDWARE_GPIO_ENABLED = false;
 constexpr bool HARDWARE_GPIO_ENABLED = PROTOTYPE_HBRIDGE;
 constexpr bool MOTOR_FEEDBACK_ENABLED = false;
 #elif defined(CONFIG_IDF_TARGET_ESP32S3)
+constexpr bool PROTOTYPE_BTS7960 = false;
 constexpr bool PROTOTYPE_HBRIDGE = false;
 constexpr bool FULL_HARDWARE_GPIO_ENABLED = true;
 constexpr bool HARDWARE_GPIO_ENABLED = true;
 constexpr bool MOTOR_FEEDBACK_ENABLED = true;
 #else
+constexpr bool PROTOTYPE_BTS7960 = false;
 constexpr bool PROTOTYPE_HBRIDGE = false;
 constexpr bool FULL_HARDWARE_GPIO_ENABLED = false;
 constexpr bool HARDWARE_GPIO_ENABLED = false;
@@ -435,6 +441,16 @@ void setup() {
   // Load hardware/system config from NVS flash
   loadConfig();
 
+  // The one-zone Home Show controller must be immediately usable after a
+  // factory flash.  This avoids requiring the installer wizard merely to arm
+  // the only actuator and its two warm-white lighting outputs.
+  if (PROTOTYPE_BTS7960) {
+    zones[0].enabled = true;
+    sys.zonesLocked = true;
+    sys.lightingInstalled = true;
+    sys.warmWhiteInstalled = true;
+  }
+
   if (PROTOTYPE_HBRIDGE) {
     prototypeMotorTimer = xTimerCreate(
       "c6MotorStop",
@@ -477,7 +493,12 @@ void setup() {
     } else if (FULL_HARDWARE_GPIO_ENABLED) {
       Serial.println("  Wind sensor disabled (not installed)");
     }
-    if (PROTOTYPE_HBRIDGE) {
+    if (PROTOTYPE_BTS7960) {
+      Serial.printf(
+        "XIAO C6 BTS7960 armed: RPWM=D8/GPIO19, LPWM=D9/GPIO20, EN=D10/GPIO18, wall OPEN=D3/GPIO21, wall CLOSE=D4/GPIO22, wall LIGHT=D1/GPIO1, LED PWM1=D5/GPIO23, LED PWM2=D6/GPIO16, max pulse=%dms\n",
+        PROTOTYPE_JOG_MS
+      );
+    } else if (PROTOTYPE_HBRIDGE) {
       Serial.printf(
         "XIAO C6 demo armed: actuator PWM=D10/GPIO18, OPEN=A/D8, CLOSE=B/D9, wall OPEN=D3/GPIO21, wall CLOSE=D4/GPIO22, wall LIGHT=D1/GPIO1, LED PWM1=D5/GPIO23, LED PWM2=D6/GPIO16, max pulse=%dms\n",
         PROTOTYPE_JOG_MS
@@ -709,7 +730,6 @@ void onMqttMessage(char* topic, byte* payload, unsigned int length) {
       return;
     }
     if (doc.containsKey("on"))         sys.ledOn      = doc["on"].as<bool>();
-    if (PROTOTYPE_HBRIDGE && !wallLightStable) sys.ledOn = false;
     if (doc.containsKey("brightness")) sys.brightness = constrain(doc["brightness"].as<int>(), 0, 255);
     if (doc.containsKey("r"))          sys.ledR       = doc["r"].as<uint8_t>();
     if (doc.containsKey("g"))          sys.ledG       = doc["g"].as<uint8_t>();
@@ -812,15 +832,28 @@ void moveZoneTo(int idx, float targetDeg) {
     }
     if (zones[idx].moving) stopZone(idx);
 
-    // Set HC-160A PWM to zero before changing either direction input.
-    ledcWriteChannel(HC160_ACTUATOR_PWM_CHANNEL, 0);
-    digitalWrite(RELAY_EXTEND[idx], LOW);
-    digitalWrite(RELAY_RETRACT[idx], LOW);
-    delay(50);
-    if (requestedDirection > 0) digitalWrite(RELAY_EXTEND[idx], HIGH);
-    else digitalWrite(RELAY_RETRACT[idx], HIGH);
-    delay(2);
-    ledcWriteChannel(HC160_ACTUATOR_PWM_CHANNEL, HC160_PWM_MAX);
+    if (PROTOTYPE_BTS7960) {
+      // IBT-2/BTS7960: stop both PWM inputs and disable both half bridges
+      // before selecting the opposite direction.
+      ledcWrite(RELAY_EXTEND[idx], 0);
+      ledcWrite(RELAY_RETRACT[idx], 0);
+      digitalWrite(PROTOTYPE_ACTUATOR_PWM, LOW);
+      delay(50);
+      digitalWrite(PROTOTYPE_ACTUATOR_PWM, HIGH);
+      delay(2);
+      if (requestedDirection > 0) ledcWrite(RELAY_EXTEND[idx], HC160_PWM_MAX);
+      else ledcWrite(RELAY_RETRACT[idx], HC160_PWM_MAX);
+    } else {
+      // HC-160A: set the common PWM input to zero before changing direction.
+      ledcWriteChannel(HC160_ACTUATOR_PWM_CHANNEL, 0);
+      digitalWrite(RELAY_EXTEND[idx], LOW);
+      digitalWrite(RELAY_RETRACT[idx], LOW);
+      delay(50);
+      if (requestedDirection > 0) digitalWrite(RELAY_EXTEND[idx], HIGH);
+      else digitalWrite(RELAY_RETRACT[idx], HIGH);
+      delay(2);
+      ledcWriteChannel(HC160_ACTUATOR_PWM_CHANNEL, HC160_PWM_MAX);
+    }
 
     zones[idx].moving = true;
     zones[idx].direction = requestedDirection;
@@ -926,9 +959,15 @@ void stopZone(int idx) {
     zones[idx].targetAngle = zones[idx].angleDeg;
     zones[idx].isOpen = zones[idx].angleDeg > zones[idx].closeLimit + 1.0f;
   }
-  if (PROTOTYPE_HBRIDGE) ledcWriteChannel(HC160_ACTUATOR_PWM_CHANNEL, 0);
-  digitalWrite(RELAY_EXTEND[idx],  LOW);
-  digitalWrite(RELAY_RETRACT[idx], LOW);
+  if (PROTOTYPE_BTS7960) {
+    ledcWrite(RELAY_EXTEND[idx], 0);
+    ledcWrite(RELAY_RETRACT[idx], 0);
+    digitalWrite(PROTOTYPE_ACTUATOR_PWM, LOW);
+  } else {
+    if (PROTOTYPE_HBRIDGE) ledcWriteChannel(HC160_ACTUATOR_PWM_CHANNEL, 0);
+    digitalWrite(RELAY_EXTEND[idx],  LOW);
+    digitalWrite(RELAY_RETRACT[idx], LOW);
+  }
   if (PROTOTYPE_HBRIDGE && prototypeTimerZone == idx) prototypeTimerZone = -1;
   zones[idx].moving = false;
   zones[idx].direction = 0;
@@ -1286,7 +1325,6 @@ void handleBleCommand(const String& message) {
     }
     if (strcmp(command, "led") == 0) {
       sys.ledOn = doc["on"] | false;
-      if (PROTOTYPE_HBRIDGE && !wallLightStable) sys.ledOn = false;
       sys.brightness = constrain(doc["brightness"] | 153, 0, 255);
       if (doc.containsKey("r")) sys.ledR = constrain(doc["r"].as<int>(), 0, 255);
       if (doc.containsKey("g")) sys.ledG = constrain(doc["g"].as<int>(), 0, 255);
@@ -1692,9 +1730,15 @@ void prototypeMotorTimerCallback(TimerHandle_t) {
   const int idx = prototypeTimerZone;
   if (!PROTOTYPE_HBRIDGE || idx < 0 || idx >= MAX_ZONES) return;
   if (prototypeTimerZone != idx || !zones[idx].moving) return;
-  ledcWriteChannel(HC160_ACTUATOR_PWM_CHANNEL, 0);
-  digitalWrite(RELAY_EXTEND[idx], LOW);
-  digitalWrite(RELAY_RETRACT[idx], LOW);
+  if (PROTOTYPE_BTS7960) {
+    ledcWrite(RELAY_EXTEND[idx], 0);
+    ledcWrite(RELAY_RETRACT[idx], 0);
+    digitalWrite(PROTOTYPE_ACTUATOR_PWM, LOW);
+  } else {
+    ledcWriteChannel(HC160_ACTUATOR_PWM_CHANNEL, 0);
+    digitalWrite(RELAY_EXTEND[idx], LOW);
+    digitalWrite(RELAY_RETRACT[idx], LOW);
+  }
   zones[idx].moving = false;
   zones[idx].direction = 0;
   prototypeTimerZone = -1;
@@ -1713,16 +1757,24 @@ void initMotorOutputsSafe() {
     digitalWrite(RELAY_RETRACT[i], LOW);
   }
   if (PROTOTYPE_HBRIDGE) {
-    // HC-160A direction inputs and PWM start inactive during reset/boot.
+    // All motor-control inputs start inactive during reset/boot.
     pinMode(PROTOTYPE_ACTUATOR_PWM, OUTPUT);
     pinMode(BENCH_LIGHT_PWM_1, OUTPUT);
     pinMode(BENCH_LIGHT_PWM_2, OUTPUT);
     digitalWrite(BENCH_LIGHT_PWM_1, LOW);
     digitalWrite(BENCH_LIGHT_PWM_2, LOW);
-    ledcAttachChannel(PROTOTYPE_ACTUATOR_PWM, HC160_PWM_FREQ, HC160_PWM_RESOLUTION, HC160_ACTUATOR_PWM_CHANNEL);
+    if (PROTOTYPE_BTS7960) {
+      digitalWrite(PROTOTYPE_ACTUATOR_PWM, LOW);
+      ledcAttach(RELAY_EXTEND[0], HC160_PWM_FREQ, HC160_PWM_RESOLUTION);
+      ledcAttach(RELAY_RETRACT[0], HC160_PWM_FREQ, HC160_PWM_RESOLUTION);
+      ledcWrite(RELAY_EXTEND[0], 0);
+      ledcWrite(RELAY_RETRACT[0], 0);
+    } else {
+      ledcAttachChannel(PROTOTYPE_ACTUATOR_PWM, HC160_PWM_FREQ, HC160_PWM_RESOLUTION, HC160_ACTUATOR_PWM_CHANNEL);
+      ledcWriteChannel(HC160_ACTUATOR_PWM_CHANNEL, 0);
+    }
     ledcAttachChannel(BENCH_LIGHT_PWM_1, PWM_FREQ, PWM_RESOLUTION, DEMO_LIGHT_PWM_CHANNEL_1);
     ledcAttachChannel(BENCH_LIGHT_PWM_2, PWM_FREQ, PWM_RESOLUTION, DEMO_LIGHT_PWM_CHANNEL_2);
-    ledcWriteChannel(HC160_ACTUATOR_PWM_CHANNEL, 0);
     ledcWriteChannel(DEMO_LIGHT_PWM_CHANNEL_1, 0);
     ledcWriteChannel(DEMO_LIGHT_PWM_CHANNEL_2, 0);
   }
