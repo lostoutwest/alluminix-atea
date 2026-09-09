@@ -1,11 +1,11 @@
-name: Home Show Android Check
+name: Home Show Android APK
 
 on:
   push:
-    branches: [codex/home-show-showcase]
-  pull_request:
     branches: [main]
   workflow_dispatch:
+  pull_request:
+    branches: [main]
 
 jobs:
   build:
@@ -25,6 +25,12 @@ jobs:
         run: npm run build
       - run: npx cap sync android
       - run: chmod +x android/gradlew
-      - name: Compile debug Android app
+      - name: Compile Home Show Android app
         working-directory: android
-        run: ./gradlew -Dorg.gradle.java.home="$JAVA_HOME" assembleDebug
+        run: ./gradlew -Dorg.gradle.java.home="$JAVA_HOME" :app:assembleHomeShow
+      - name: Upload Home Show APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-homeShow.apk
+          path: android/app/build/outputs/apk/homeShow/*.apk
+          if-no-files-found: error

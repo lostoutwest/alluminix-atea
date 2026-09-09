@@ -25,6 +25,17 @@ Android has internet and BLE scan/connect permissions. BLE is used only for encr
 
 Native Android compilation requires JDK 21 and an installed Android SDK. Java 25 is currently incompatible with this project's Gradle toolchain.
 
+## Home Show demo APK (GitHub Actions)
+
+Use the `Home Show Android APK` workflow in Actions:
+
+1. Run it manually with **Run workflow**, or push to `main`.
+2. Open the completed run and download artifact `app-homeShow.apk`.
+3. Install the APK from the artifact ZIP for demo/testing.
+
+The workflow builds `:app:assembleHomeShow` (output under `android/app/build/outputs/apk/homeShow/`).
+No release signing secrets are required; this is an installable debug-key build for demo use.
+
 ## Firmware
 
 The active PlatformIO firmware is [firmware/src/main.ino](firmware/src/main.ino). Configure the ignored per-device secrets header before compiling. First-run Wi-Fi and MQTT identity are normally commissioned from Installer Mode over BLE.
