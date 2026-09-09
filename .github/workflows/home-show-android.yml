@@ -1,4 +1,4 @@
-name: Home Show Android Check
+name: Home Show Android APK
 
 on:
   push:
@@ -28,3 +28,10 @@ jobs:
       - name: Compile debug Android app
         working-directory: android
         run: ./gradlew -Dorg.gradle.java.home="$JAVA_HOME" assembleDebug
+      - name: Upload Home Show APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: atea-home-show-demo-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
