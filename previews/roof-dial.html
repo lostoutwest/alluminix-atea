@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Atea roof dial preview</title>
+<style>body{margin:0;background:#111110;color:#f0ece4;font-family:Helvetica Neue,Helvetica,Arial,sans-serif}main{box-sizing:border-box;max-width:380px;margin:32px auto;padding:24px}h1{font-size:18px;font-weight:500}p{font-size:13px;color:#a09890}#root{display:flex;flex-direction:column;align-items:center}button{background:#1a1917;color:#c4a87a;border:1px solid #333130;border-radius:12px;padding:12px 18px;font:inherit;cursor:pointer}button:focus-visible{outline:2px solid #c4a87a}nav{display:flex;gap:12px}</style></head>
+<body><main style="padding:0"><p style="padding:0 24px">Roof simulation · 25-second full travel · no device connection</p><div id="root"></div></main>
+<script type="module">
+import RefreshRuntime from '/@react-refresh';
+RefreshRuntime.injectIntoGlobalHook(window);
+window.$RefreshReg$ = () => {};
+window.$RefreshSig$ = () => type => type;
+window.__vite_plugin_react_preamble_installed__ = true;
+</script>
+<script type="module">
+import React,{useState,useRef,useEffect} from 'react';
+import {createRoot} from 'react-dom/client';
+import {useZoneConfiguration,enabledZoneOptions} from "/src/app/zoneConfiguration.js";
+import {HomeScreen} from '/src/app/App.jsx';
+function Preview(){
+  const zoneOptions=enabledZoneOptions(useZoneConfiguration());
+  const [angle,setAngle]=useState(0),[moving,setMoving]=useState(false),[notice,setNotice]=useState(''),[zone,setZone]=useState(0),[locked,setLocked]=useState(true);
+  const position=useRef(0),run=useRef(null);
+  useEffect(()=>{const timer=setInterval(()=>{if(!run.current)return;const {from,target,start}=run.current;const travel=(performance.now()-start)/25000*160;const next=from+Math.sign(target-from)*Math.min(Math.abs(target-from),travel);position.current=next;setAngle(next);if(next===target){run.current=null;setMoving(false);}},100);return()=>clearInterval(timer);},[]);
+  const animateTo=target=>{if(Math.abs(target-position.current)<.5)return;run.current={from:position.current,target,start:performance.now()};setMoving(true);};
+  const stopMovement=()=>{run.current=null;setMoving(false);setNotice('Stopped');};
+  return React.createElement(React.Fragment,null,
+    React.createElement(HomeScreen,{angle,pct:Math.round(angle/160*100),moving,animateTo,stopMovement,zone,setZone,locked,setLocked,weather:{location:'Auckland',condition:'Clear',temp:20,wind:0,rain:false},notify:setNotice,setAS:()=>{},deviceState:{connection:'online',zones:[1,2,3].map(index=>({index,position:angle,angle,moving,feedbackAvailable:false}))},retryDevice:()=>{},zoneOptions}),
+    React.createElement('p',{'aria-live':'polite',style:{padding:'0 24px'}},notice));
+}
+createRoot(document.getElementById('root')).render(React.createElement(Preview));
+</script></body></html>

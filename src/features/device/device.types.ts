@@ -14,6 +14,10 @@ export interface DeviceZoneState {
   feedback?: number | null;
   feedbackAvailable?: boolean;
   direction?: -1 | 0 | 1;
+  position?: number;
+  positionEstimated?: boolean;
+  targetAngle?: number;
+  travelMs?: number;
 }
 
 export interface DeviceState {

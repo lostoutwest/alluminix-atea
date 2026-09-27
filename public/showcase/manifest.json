@@ -1,0 +1,32 @@
+[
+  {
+    "file": "evening.webp",
+    "bytes": 262420,
+    "sha256": "36e6c4d5cf50e30fdb73aea761f947861b8e3d63f50f3b9e6a0854170fa9187f"
+  },
+  {
+    "file": "garden.mp4",
+    "bytes": 1902131,
+    "sha256": "afbb598d77f9afd20fb19c4d0aece361fee06a8e4a77877fb47fcc7d371d41f5"
+  },
+  {
+    "file": "morning.webp",
+    "bytes": 300218,
+    "sha256": "3356ae4dcd4df81834718ab3188a27179be4d00c1e49101249cdd6e49fddf711"
+  },
+  {
+    "file": "rain.webp",
+    "bytes": 232996,
+    "sha256": "e14ee9d4f2186eee4b0ce84f55c35a531b92bcf477a3e996d80e7d3d4cfd663e"
+  },
+  {
+    "file": "raindrops.mp4",
+    "bytes": 344677,
+    "sha256": "371714ca937d6bf0f3e95f289312f3729c3dd11791aa294c5eacfc8ab5ce0373"
+  },
+  {
+    "file": "summer.mp4",
+    "bytes": 1846282,
+    "sha256": "ff68ae3082b69595c71e18f226c229b2c104b6d52770b927072d4adb4e80d458"
+  }
+]

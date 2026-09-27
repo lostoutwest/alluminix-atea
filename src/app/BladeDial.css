@@ -1,0 +1,33 @@
+.atea-blade-dial { max-width:100%; aspect-ratio:1; flex-shrink:1; touch-action:none; user-select:none; cursor:crosshair; color:var(--dial-text); }
+.atea-blade-dial:focus-visible { outline:2px solid var(--dial-accent); outline-offset:4px; border-radius:16px; }
+.atea-blade-dial svg { display:block; width:100%; height:100%; overflow:visible; }
+.atea-blade-dial__grid { fill:none; stroke:var(--dial-line); stroke-width:.5; opacity:.5; }
+.atea-blade-dial__caption { fill:var(--dial-muted); font-size:10px; letter-spacing:.7px; font-weight:400; }
+.atea-blade-dial__label { fill:var(--dial-muted); font-size:12px; font-weight:400; }
+.atea-blade-dial__guide,.atea-blade-dial__tick { fill:none; stroke:var(--dial-dim); stroke-width:.8; }
+.atea-blade-dial__progress { fill:none; stroke:var(--dial-accent); stroke-width:2; stroke-linecap:round; }
+.atea-blade-dial__axis { fill:none; stroke:var(--dial-dim); stroke-width:.6; stroke-dasharray:10 3 2 3; opacity:.7; }
+.atea-blade-dial__ghost { fill:none; stroke:var(--dial-dim); stroke-width:.7; stroke-dasharray:4 4; opacity:.55; }
+.atea-blade-dial__section { fill:var(--dial-bg); stroke:var(--dial-accent); stroke-width:1.6; stroke-linejoin:round; }
+.atea-blade-dial__cavity { fill:var(--dial-surface); stroke:var(--dial-dim); stroke-width:.7; }
+.atea-blade-dial__rib { fill:none; stroke:var(--dial-accent); stroke-width:.7; }
+.atea-blade-dial__dot { fill:var(--dial-accent); }
+.atea-blade-dial__target { fill:none; stroke:var(--dial-text); stroke-width:1; stroke-dasharray:2 2; }
+.atea-blade-dial__moving { transition:transform .25s linear; }
+@media (prefers-reduced-motion:reduce) { .atea-blade-dial__moving { transition:none; } }
+.atea-blade-dial__value { fill:var(--dial-text); font-size:25px; font-weight:500; font-variant-numeric:tabular-nums; }
+.atea-play-control { flex:1; min-width:0; padding:14px 8px; border:1px solid var(--play-border); border-radius:16px; background:var(--play-surface); color:var(--play-accent); font-family:inherit; cursor:pointer; touch-action:manipulation; perspective:400px; transition:border-color .2s ease; }
+.atea-play-control:focus-visible { outline:2px solid var(--play-accent); outline-offset:3px; }
+.atea-play-control__face { display:flex; flex-direction:column; align-items:center; gap:7px; animation:atea-play-flip .2s ease-out; }
+.atea-play-control__face span { font-size:12px; letter-spacing:.45px; font-weight:600; }
+.atea-hold-control { flex:1; min-width:0; min-height:78px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:6px; padding:14px 6px; border:1px solid var(--hold-border); border-radius:16px; background:var(--hold-surface); font-family:inherit; cursor:pointer; touch-action:none; user-select:none; transition:background .15s ease,border-color .15s ease,transform .15s ease; }
+.atea-hold-control__label { color:var(--hold-accent); font-size:18px; font-weight:700; letter-spacing:.8px; }
+.atea-hold-control__hint { color:var(--hold-muted); font-size:11px; font-weight:400; letter-spacing:0; }
+.atea-hold-control { border-radius:14px; border-color:color-mix(in srgb,var(--hold-accent) 32%,var(--hold-surface)); background:color-mix(in srgb,var(--hold-accent) 7%,var(--hold-surface)); transition:background 100ms,border-color 100ms; }
+.atea-hold-control.is-held { border-color:var(--hold-accent); background:color-mix(in srgb,var(--hold-accent) 12%,var(--hold-surface)); }
+.atea-hold-control.is-beat { background:color-mix(in srgb,var(--hold-accent) 23%,var(--hold-surface)); }
+.atea-hold-control.is-beat .atea-hold-control__label { color:color-mix(in srgb,var(--hold-accent) 70%,white); }
+.atea-hold-control.is-held .atea-hold-control__label { color:var(--hold-accent); }
+.atea-hold-control:focus-visible { outline:2px solid var(--hold-accent); outline-offset:3px; }
+@keyframes atea-play-flip { from { transform:rotateX(-65deg); opacity:.4; } to { transform:rotateX(0); opacity:1; } }
+@media (prefers-reduced-motion:reduce) { .atea-play-control__face { animation:none; } }

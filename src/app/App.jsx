@@ -6,6 +6,7 @@
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { App as CapacitorApp } from '@capacitor/app';
+import { controlTick, cancelControlTick } from './controlHaptics.js';
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import {
   IconArrowDown,
@@ -27,7 +28,6 @@ import {
   IconMoon,
   IconMusic,
   IconPalette,
-  IconPlayerPauseFilled,
   IconPlayerPlayFilled,
   IconPlayerStopFilled,
   IconSettings,
@@ -44,6 +44,9 @@ import { mqttDeviceService } from '@/features/device/mqttDeviceService';
 import { getCurrentUser, handleAuthCallbackUrl, isSupabaseConfigured, loadProfile, onAuthStateChange, registerAccount, sendPasswordReset, signInWithEmail, signInWithGoogle, signOut } from '@/features/auth/supabaseAuthService';
 import Logo from '@/shared/components/Logo';
 import './AteaAuth.css';
+import BladeDial from "./BladeDial";
+import { roofPosition } from './roofPosition';
+import { loadZoneConfiguration, saveZoneConfiguration, useZoneConfiguration, enabledZoneOptions, zoneLabel } from './zoneConfiguration';
 import ShowcaseExperience from '@/features/showcase/ShowcaseExperience';
 
 const C = {
@@ -63,14 +66,7 @@ const TENANTS = {
   "demo":     { name:"Alluminix",           logo:"",   tagline:"Powered by Atea Automation",color:"#c4a87a",accent:"#8a6e50" },
 };
 
-const ZONES  = ["Dining","Lounge","Poolside"];
-const ZONE_NAMES_KEY = "atea.zoneNames";
-const loadZoneNames = () => {
-  try {
-    const saved = JSON.parse(localStorage.getItem(ZONE_NAMES_KEY) || "null");
-    return Array.isArray(saved) && saved.length ? saved : ZONES;
-  } catch { return ZONES; }
-};
+const ZONES = ["Zone 1"];
 const DAYS   = ["S","M","T","W","T","F","S"];
 const SCENES = [
   {id:"entertain",name:"Entertain",icon:"✦",desc:"Open skies, warm light",   angle:75,bri:65, heaterOn:false},
@@ -142,10 +138,13 @@ const BluetoothAudio = registerPlugin('BluetoothAudio');
 //  ROOT ROUTER
 // ═══════════════════════════════════════════════════════════
 export default function App() {
-  const [phase,setPhase]   = useState(HOME_SHOW_DEMO ? "app" : "login");   // login|splash|app|installer
+  const [phase,setPhase]   = useState("login");   // login|splash|app|showcase|installer
   const [tenant,setTenant] = useState(TENANTS.demo);
   const [userName,setUN]   = useState(HOME_SHOW_DEMO ? "Home Show Guest" : "Sarah");
   const [authError,setAuthError] = useState("");
+  const guestActive=useRef(false);
+  const enterGuest=()=>{guestActive.current=true;setAuthError("");setTenant(TENANTS.demo);setUN("Home Show Guest");setPhase("showcase");};
+  const leaveGuest=()=>{guestActive.current=false;setPhase("login");};
 
   const handleLogin = (result, legacyName) => {
     const profile = typeof result === "object" ? result.profile : null;
@@ -162,9 +161,10 @@ export default function App() {
     if(!isSupabaseConfigured)return;
     let active=true;
     const hydrate=async(user)=>{
+      if(guestActive.current)return;
       if(!user){if(active){setPhase("login");setAuthError("");}return;}
-      try{const profile=await loadProfile(user);if(active)handleLogin({profile});}
-      catch(error){if(active){setAuthError(error instanceof Error?error.message:"Account profile is not ready yet.");setPhase("login");}}
+      try{const profile=await loadProfile(user);if(active&&!guestActive.current)handleLogin({profile});}
+      catch(error){if(active&&!guestActive.current){setAuthError(error instanceof Error?error.message:"Account profile is not ready yet.");setPhase("login");}}
     };
     void getCurrentUser().then(hydrate).catch(error=>setAuthError(error instanceof Error?error.message:"Could not restore your account session."));
     const unsubscribe=onAuthStateChange(user=>{void hydrate(user);});
@@ -172,7 +172,7 @@ export default function App() {
     if(Capacitor.isNativePlatform()){
       void CapacitorApp.addListener("appUrlOpen",({url})=>{
         void handleAuthCallbackUrl(url).then(user=>hydrate(user)).catch(error=>{
-          if(active){setAuthError(error instanceof Error?error.message:"Could not complete the email sign-in link.");setPhase("login");}
+          if(active&&!guestActive.current){setAuthError(error instanceof Error?error.message:"Could not complete the email sign-in link.");setPhase("login");}
         });
       }).then(handle=>{removeUrlListener=()=>handle.remove();});
     }
@@ -186,17 +186,18 @@ export default function App() {
     }
   },[phase]);
 
-  if(phase==="login")     return <LoginScreen onLogin={handleLogin} onInstaller={()=>setPhase("installer")} authError={authError}/>;
+  if(phase==="login")     return <LoginScreen onLogin={handleLogin} onInstaller={()=>setPhase("installer")} onHomeShow={enterGuest} authError={authError}/>;
   if(phase==="splash")    return <SplashScreen onComplete={()=>setPhase("app")}/>;
-  if(phase==="app")       return <HomeownerApp tenant={tenant} userName={userName} onLogout={()=>{if(HOME_SHOW_DEMO)setPhase("app");else{void signOut();setPhase("login");}}} onInstaller={()=>setPhase("installer")}/>;
-  if(phase==="installer") return <InstallerApp onBack={()=>{if(HOME_SHOW_DEMO)setPhase("app");else{void signOut();setPhase("login");}}}/>;
+  if(phase==="app")       return <HomeownerApp tenant={tenant} userName={userName} onLogout={()=>{void signOut();setPhase("login")}} onInstaller={()=>setPhase("installer")}/>;
+  if(phase==="showcase")  return <HomeownerApp tenant={tenant} userName="Guest" onLogout={leaveGuest} onInstaller={()=>setPhase("installer")}/>;
+  if(phase==="installer") return <InstallerApp onBack={()=>setPhase("login")}/>;
   return null;
 }
 
 // ═══════════════════════════════════════════════════════════
 //  LOGIN SCREEN — Atea Automation branding
 // ═══════════════════════════════════════════════════════════
-function LoginScreen({onLogin, onInstaller, authError=""}) {
+function LoginScreen({onLogin, onInstaller, onHomeShow, authError=""}) {
   const [email,setEmail] = useState("");
   const [pass,setPass] = useState("");
   const [name,setName] = useState("");
@@ -360,6 +361,11 @@ function LoginScreen({onLogin, onInstaller, authError=""}) {
             {loading ? "Connecting…" : mode==="register" ? "Create account" : "Sign In"}
           </button>
 
+          {onHomeShow&&<button className="atea-login__google" onClick={onHomeShow} type="button">
+            <IconSparkles aria-hidden="true" size={22} stroke={2} />
+            <span>Continue as Guest</span>
+          </button>}
+
           <div className="atea-login__divider"><span>or</span></div>
 
           <button className="atea-login__google" disabled={loading} onClick={doGoogleLogin} type="button">
@@ -416,23 +422,23 @@ function SplashScreen({onComplete}) {
 // ═══════════════════════════════════════════════════════════
 //  HOMEOWNER APP
 // ═══════════════════════════════════════════════════════════
-function HomeownerApp({tenant, userName, onLogout, onInstaller}) {
+function HomeownerApp({tenant, userName, onLogout, onInstaller, initialShowcase=false}) {
   const [screen,setScreen]       = useState("home");
-  const [zone,setZone]           = useState(0);
-  const [angle,setAngle]         = useState(45);
+  const [selectedZoneIndex,setZone] = useState(0);
+  const [angle,setAngle]         = useState(0);
   const [ledOn,setLedOn]         = useState(true);
   const [brightness,setBri]      = useState(55);
   const [ledColor,setLedColor]   = useState({r:255,g:190,b:120});
   const [heaterOn,setHOn]        = useState(false);
   const [heaterTemp,setHTemp]    = useState(22);
-  const [locked,setLocked]       = useState(true);
+  const [lockRequested,setLocked] = useState(true);
   const [activeScene,setAS]      = useState(null);
   const [weatherAuto,setWA]      = useState(true);
   const [sunriseMode,setSunrise]  = useState(false);
   const [moving,setMoving]       = useState(false);
   const [toast,setToast]         = useState(null);
   const [musicOpen,setMusicOpen] = useState(false);
-  const [showcaseOpen,setShowcaseOpen] = useState(false);
+  const [showcaseOpen,setShowcaseOpen] = useState(initialShowcase);
   const [playing,setPlaying]     = useState(false);
   const [track,setTrack]         = useState({id:"local",title:"Choose an audio file",artist:"Device audio",duration:"0:00",service:"spotify"});
   const [svcId,setSvcId]         = useState("spotify");
@@ -442,7 +448,10 @@ function HomeownerApp({tenant, userName, onLogout, onInstaller}) {
   const [audioSrc,setAudioSrc]   = useState("");
   const [audioDuration,setAudioDuration] = useState(0);
   const [deviceState,setDeviceState] = useState({connection:"unconfigured"});
-  const [zoneNames] = useState(loadZoneNames);
+  const zoneConfiguration=useZoneConfiguration();
+  const availableZones=enabledZoneOptions(zoneConfiguration);
+  const zone=availableZones.some(item=>item.index===selectedZoneIndex)?selectedZoneIndex:(availableZones[0]?.index??0);
+  const locked=lockRequested&&availableZones.length>1;
   const [sceneSettings,setSceneSettings]=useState(loadSceneSettings);
   const customScenes=SCENES.map(sc=>({...sc,...sceneSettings[sc.id]}));
   const [schedules,setSched]     = useState(()=>{
@@ -495,11 +504,10 @@ function HomeownerApp({tenant, userName, onLogout, onInstaller}) {
   },[deviceState.connection,syncSchedules,schedules]);
 
   useEffect(()=>{
-    const selectedZone=deviceState.zones?.find((item)=>item.index===(locked?1:zone+1));
-    if(selectedZone&&Number.isFinite(selectedZone.feedback)){
-      const next=Math.max(0,Math.min(85,Math.round(selectedZone.feedback)));
-      setAngle(next);lastARef.current=next;setMoving(Boolean(selectedZone.moving));
-    }
+    const selectedZone=deviceState.zones?.find((item)=>item.index===(locked?(availableZones[0]?.index??0)+1:zone+1));
+    const position=roofPosition(selectedZone);
+    if(position){setAngle(position.angle);lastARef.current=position.angle;}
+    if(selectedZone)setMoving(Boolean(selectedZone.moving));
     if(typeof deviceState.ledOn==="boolean")setLedOn(deviceState.ledOn);
     if(typeof deviceState.brightness==="number")setBri(Math.round((deviceState.brightness/255)*100));
     if(Number.isFinite(deviceState.ledR)&&Number.isFinite(deviceState.ledG)&&Number.isFinite(deviceState.ledB))setLedColor({r:deviceState.ledR,g:deviceState.ledG,b:deviceState.ledB});
@@ -511,27 +519,34 @@ function HomeownerApp({tenant, userName, onLogout, onInstaller}) {
   },[deviceState,locked,zone]);
 
   const animateTo = useCallback((target,sendCommand=true)=>{
-    const safeTarget=Math.max(0,Math.min(85,target));
-    if(sendCommand)sendDeviceCommand({cmd:"louver",zone:locked?undefined:zone+1,open:safeTarget>0,angle:safeTarget});
+    if(!availableZones.length){notify("Enable a roof zone in Installer Mode first");return;}
+    const safeTarget=Math.max(0,Math.min(160,target));
     if(moveTimerRef.current)clearInterval(moveTimerRef.current);
+    if(!HOME_SHOW_DEMO||deviceState.connection==="online"){
+      if(deviceState.connection!=="online"){notify("Connect to the roof controller first");return;}
+      setMoving(true);
+      if(sendCommand)void mqttDeviceService.send({cmd:"louver",zone:locked?undefined:zone+1,open:safeTarget>0,angle:safeTarget}).catch(error=>{setMoving(false);notify(error.message);});
+      return;
+    }
+    // Guest demo only: emulate a 25-second calibrated full stroke.
     const start=lastARef.current,diff=safeTarget-start;
     if(diff===0) return;
-    setMoving(true);let i=0;const steps=32;
+    setMoving(true);const started=performance.now(),duration=Math.abs(diff)/160*25000;
     const iv=setInterval(()=>{
-      i++;const ease=1-Math.pow(1-i/steps,3);
-      const next=Math.round(start+(safeTarget-start)*ease);
+      const progress=Math.min(1,(performance.now()-started)/duration);
+      const next=start+(safeTarget-start)*progress;
       setAngle(next);lastARef.current=next;
-      if(i>=steps){clearInterval(iv);moveTimerRef.current=null;setMoving(false);}
-    },14);
+      if(progress>=1){clearInterval(iv);moveTimerRef.current=null;setMoving(false);}
+    },100);
     moveTimerRef.current=iv;
-  },[locked,sendDeviceCommand,zone]);
+  },[locked,deviceState.connection,notify,zone,availableZones.length]);
 
   const stopMovement=useCallback(()=>{
     if(moveTimerRef.current){clearInterval(moveTimerRef.current);moveTimerRef.current=null;}
     setMoving(false);
-    sendDeviceCommand({cmd:"stop",zone:locked?undefined:zone+1});
-    notify(`Holding at ${Math.round((lastARef.current/85)*100)}%`);
-  },[locked,notify,sendDeviceCommand,zone]);
+    if(!HOME_SHOW_DEMO||deviceState.connection==="online")sendDeviceCommand({cmd:"stop",zone:locked?undefined:zone+1});
+    notify("Stop requested");
+  },[deviceState.connection,locked,notify,sendDeviceCommand,zone]);
 
   useEffect(()=>()=>{if(moveTimerRef.current)clearInterval(moveTimerRef.current);},[]);
 
@@ -548,11 +563,15 @@ function HomeownerApp({tenant, userName, onLogout, onInstaller}) {
     setLedOn(level>0);setBri(level);
     sendDeviceCommand({cmd:"led",zone:locked?undefined:zone+1,on:level>0,brightness:Math.round(level*2.55)});
   },[locked,sendDeviceCommand,zone]);
-  const runShowcaseRoof=useCallback((direction)=>animateTo(direction==="open"?85:0),[animateTo]);
+  const runShowcaseRoof=useCallback((direction)=>animateTo(direction==="open"?160:0),[animateTo]);
   const setLedColour=(color)=>{setLedColor(color);sendDeviceCommand({cmd:"led",zone:locked?undefined:zone+1,r:color.r,g:color.g,b:color.b});};
   const setHeating=(next)=>{setHOn(next);sendDeviceCommand({cmd:"heater",on:next,target:heaterTemp});};
   const setHeaterTarget=(next)=>{setHTemp(next);sendDeviceCommand({cmd:"heater",on:heaterOn,target:next});};
   const setZonesLocked=(next)=>{setLocked(next);sendDeviceCommand({cmd:"zonesLocked",locked:next});};
+  useEffect(()=>{
+    if(availableZones.length<=1&&deviceState.connection==="online"&&deviceState.zonesLocked===true)
+      sendDeviceCommand({cmd:"zonesLocked",locked:false});
+  },[availableZones.length,deviceState.connection,deviceState.zonesLocked,sendDeviceCommand]);
   const setWeatherResponse=(next)=>{setWA(next);sendDeviceCommand({cmd:"autoClose",enabled:next});};
   const applyScene=(sc)=>{if(deviceState.hardwareMode==="prototype-hbridge"&&sc.angle>1&&sc.angle<84){notify("Intermediate scene angles require production position feedback");return;}animateTo(sc.angle,false);setBri(sc.lightsOn?sc.brightness:0);setLedOn(sc.lightsOn);setHOn(sc.heaterOn);setHTemp(sc.heaterTemp);setWA(sc.weather);setPlaying(sc.musicOn);setVol(sc.volume);setAS(sc.id);sendDeviceCommand({cmd:"scene",sceneId:sc.id});sendDeviceCommand({cmd:"led",zone:locked?undefined:zone+1,on:sc.lightsOn,brightness:Math.round((sc.lightsOn?sc.brightness:0)*2.55)});sendDeviceCommand({cmd:"heater",on:sc.heaterOn,target:sc.heaterTemp});sendDeviceCommand({cmd:"autoClose",enabled:sc.weather});notify(`${sc.name} activated`);};
 
@@ -614,7 +633,7 @@ function HomeownerApp({tenant, userName, onLogout, onInstaller}) {
   },[safetyRain,safetyWind,animateTo,notify]);
 
   const svc = SERVICES.find(s=>s.id===svcId);
-  const pct = Math.round((angle/85)*100);
+  const pct = Math.round((angle/160)*100);
   const skipNext=()=>{if(audioRef.current&&Number.isFinite(audioRef.current.duration))audioRef.current.currentTime=Math.min(audioRef.current.duration,audioRef.current.currentTime+15);};
   const skipPrev=()=>{if(audioRef.current)audioRef.current.currentTime=Math.max(0,audioRef.current.currentTime-15);};
 
@@ -626,8 +645,11 @@ function HomeownerApp({tenant, userName, onLogout, onInstaller}) {
       {showcaseOpen&&<ShowcaseExperience
         connected={deviceState.connection==="online"}
         hardwareMode={deviceState.hardwareMode}
+        lightingOn={ledOn}
+        brightness={brightness}
         onClose={()=>setShowcaseOpen(false)}
         onScene={runShowcaseScene}
+        onLighting={setLighting}
         onBrightness={runShowcaseBrightness}
         onRoof={runShowcaseRoof}
         onStop={stopMovement}
@@ -651,7 +673,7 @@ function HomeownerApp({tenant, userName, onLogout, onInstaller}) {
       {!showcaseOpen&&screen==="home"&&(
         <button className="showcase-launch" onClick={()=>setShowcaseOpen(true)}>
           <IconSparkles size={21}/>
-          <span><strong>Home Show Showcase</strong><span>5 scenes · roof, light and sound</span></span>
+          <span><strong>Home Show Showcase</strong><span>6 scenes · roof, light and sound</span></span>
           <IconArrowUp size={18}/>
         </button>
       )}
@@ -687,7 +709,7 @@ function HomeownerApp({tenant, userName, onLogout, onInstaller}) {
       {screen==="home"&&(
         <HomeScreen angle={angle} pct={pct} moving={moving} animateTo={animateTo} stopMovement={stopMovement}
           zone={zone} setZone={setZone} locked={locked} setLocked={setZonesLocked} weather={liveWeather} notify={notify}
-          deviceState={deviceState} retryDevice={retryDevice} setAS={setAS} zoneNames={zoneNames}/>
+          deviceState={deviceState} retryDevice={retryDevice} setAS={setAS} zoneOptions={availableZones}/>
       )}
       {screen==="accessories"&&<AccessoriesScreen ledOn={ledOn} setLedOn={setLighting} brightness={brightness} setBri={setBrightness}
         ledColor={ledColor} previewLedColor={setLedColor} setLedColor={setLedColour} heaterOn={heaterOn} setHOn={setHeating}
@@ -695,7 +717,7 @@ function HomeownerApp({tenant, userName, onLogout, onInstaller}) {
         onOpenMusic={()=>setMusicOpen(true)} svc={svc}/>}
       {screen==="scenes"&&<ScenesScreen scenes={customScenes} activeScene={activeScene} applyScene={applyScene} weatherAuto={weatherAuto} setWA={setWeatherResponse} sunriseMode={sunriseMode} setSunrise={setSunrise} notify={notify}/>}
       {screen==="schedule"&&<ScheduleScreen schedules={schedules} setSched={setSched} notify={notify} onSync={syncSchedules}/>}
-      {screen==="settings"&&<SettingsScreen zones={zoneNames} angle={angle} locked={locked} setLocked={setZonesLocked} weatherAuto={weatherAuto} setWA={setWeatherResponse} sunriseMode={sunriseMode} setSunrise={setSunrise} tenant={tenant} onLogout={onLogout} onInstaller={onInstaller} deviceState={deviceState} scenes={customScenes} onSaveScene={saveSceneSettings}/>}
+      {screen==="settings"&&<SettingsScreen zones={availableZones} angle={angle} locked={locked} setLocked={setZonesLocked} weatherAuto={weatherAuto} setWA={setWeatherResponse} sunriseMode={sunriseMode} setSunrise={setSunrise} tenant={tenant} onLogout={onLogout} onInstaller={onInstaller} deviceState={deviceState} scenes={customScenes} onSaveScene={saveSceneSettings}/>}
 
       {/* Bottom nav */}
       <div style={{position:"fixed",bottom:0,left:"50%",transform:"translateX(-50%)",width:"100%",maxWidth:430,background:"rgba(5,5,5,0.94)",backdropFilter:"blur(24px)",borderTop:`1px solid ${C.border}`,display:"flex",justifyContent:"space-around",padding:"12px 0 22px",zIndex:100,boxShadow:"0 -14px 40px rgba(0,0,0,0.38)"}}>
@@ -715,38 +737,42 @@ function HomeownerApp({tenant, userName, onLogout, onInstaller}) {
 // ═══════════════════════════════════════════════════════════
 //  HOME SCREEN
 // ═══════════════════════════════════════════════════════════
-function HomeScreen({angle,pct,moving,animateTo,stopMovement,zone,setZone,locked,setLocked,weather,notify,setAS,deviceState,retryDevice,zoneNames=ZONES}) {
+export function HomeScreen({angle,pct,moving,animateTo,stopMovement,zone,setZone,locked,setLocked,weather,notify,setAS,deviceState,retryDevice,zoneNames=ZONES,zoneOptions=zoneNames.map((name,index)=>({name,index}))}) {
+  const ROOF_MAX_ANGLE=160;
   const [weatherView,setWeatherView]=useState(0);
   const [dialAngle,setDialAngle]=useState(angle);
   const [dialPending,setDialPending]=useState(false);
   const dialRef=useRef(angle);
-  const deviceAngleRef=useRef(angle);
+  const [showSelection,setShowSelection]=useState(false);
   const [targetAngle,setTargetAngle]=useState(angle);
   const targetRef=useRef(angle);
   useEffect(()=>{const timer=window.setInterval(()=>setWeatherView(value=>(value+1)%3),4200);return()=>window.clearInterval(timer);},[]);
   useEffect(()=>{
-    if(angle===deviceAngleRef.current)return;
-    deviceAngleRef.current=angle;
-    if(!dialPending){setDialAngle(angle);dialRef.current=angle;}
-  },[angle,dialPending]);
-  const chooseDialAngle=value=>{setDialAngle(value);dialRef.current=value;setDialPending(true);};
-  const beginJog=(target,label)=>{setDialPending(false);setAS(null);animateTo(target);notify(`Hold to ${label.toLowerCase()} · release to stop`);};
+    if(moving)setShowSelection(false);
+    if(moving||!showSelection){setDialAngle(angle);dialRef.current=angle;}
+    if(!moving&&!showSelection){targetRef.current=angle;setTargetAngle(angle);}
+  },[angle,moving,showSelection]);
+  const chooseDialAngle=value=>{setDialAngle(value);dialRef.current=value;setDialPending(true);setShowSelection(true);};
+  const beginJog=(target,label)=>{targetRef.current=target;setTargetAngle(target);setShowSelection(false);setDialPending(false);setAS(null);notify(`Hold to ${label.toLowerCase()} · release to stop`);animateTo(target);};
   const endJog=()=>stopMovement();
   const commitTarget=()=>{
-    const committed=Math.max(0,Math.min(85,dialRef.current));
+    const committed=Math.max(0,Math.min(ROOF_MAX_ANGLE,dialRef.current));
     targetRef.current=committed;
     setTargetAngle(committed);
     setDialAngle(committed);
     setDialPending(false);
-    notify(`Target set to ${Math.round((committed/85)*100)}%`);
+    setShowSelection(true);
+    notify(`Target set to ${Math.round(committed / ROOF_MAX_ANGLE * 100)}%`);
   };
   const playPause=()=>{
-    if(moving){stopMovement();notify("Paused");return;}
+    if(moving){stopMovement();return;}
+    if(dialPending){notify("Tap the blade or percentage to set your target first");return;}
     const target=targetRef.current;
-    if(target===lastARef.current){notify("Drag the dial, then tap the percentage to set a target");return;}
-    setAS(null);animateTo(target);notify(`Moving to ${Math.round((target/85)*100)}%`);
+    if(Math.abs(target-angle)<.5){notify("Already at the selected position");return;}
+    setShowSelection(false);setAS(null);animateTo(target);
   };
-  const dialPct=Math.round((dialAngle/85)*100);
+  const selectedZone=deviceState.zones?.find(item=>item.index===(locked?(zoneOptions[0]?.index??0)+1:zone+1));
+  const positionLabel=Number.isFinite(selectedZone?.feedback)?"Roof position":Number.isFinite(selectedZone?.position)||Number.isFinite(selectedZone?.angle)?"Estimated roof position":"Waiting for roof position";
   const weatherReports=[
     {icon:IconMapPin,text:weather.location||"Auckland"},
     {icon:IconSunHigh,text:`${weather.condition} · ${weather.temp.toFixed(1)}°C`},
@@ -775,28 +801,31 @@ function HomeScreen({angle,pct,moving,animateTo,stopMovement,zone,setZone,locked
 
       {/* Dial */}
       <div style={{padding:"8px 24px 5px",display:"flex",justifyContent:"center"}}>
-        <HapticDial size={252} angle={dialAngle} setAngle={chooseDialAngle} lastARef={dialRef} setAS={setAS} onCommit={()=>{}} onCenterTap={commitTarget}/>
+        <BladeDial theme={C} size={300} angle={moving?angle:dialAngle} moving={moving} targetAngle={targetAngle} setAngle={chooseDialAngle} lastARef={dialRef} onCommit={commitTarget} onCancel={()=>{setDialPending(false);setShowSelection(false);}}/>
       </div>
-      <div style={{padding:"0 24px 8px",textAlign:"center",fontSize:10,color:dialPending?C.bronze:C.textDim}}>{dialPending?`Target ${dialPct}% · tap the centre number to set`:`Target ${Math.round((targetAngle/85)*100)}%`}</div>
+      <div style={{padding:"0 24px 8px",textAlign:"center",fontSize:11,color:dialPending?C.bronze:C.textMid}}>{dialPending?"Tap the blade or percentage to set target":`Target ${Math.round(targetAngle / ROOF_MAX_ANGLE * 100)}%`}</div>
+      <div style={{padding:"0 24px 10px",textAlign:"center",fontSize:11,color:C.textMid}}>{positionLabel}{selectedZone?` · ${Math.round(angle/160*100)}%`:""}</div>
 
       {/* Action buttons */}
-      <div style={{padding:"0 24px",display:"flex",gap:9,marginBottom:10}}>
-        <ActionBtn label="Close" icon={IconArrowDown} onPressStart={()=>beginJog(0,"Close")} onPressEnd={endJog}/>
-        <ActionBtn label={moving?"Pause":"Play"} icon={moving?IconPlayerPauseFilled:IconPlayerPlayFilled} onClick={playPause}/>
-        <ActionBtn label="Open"  icon={IconArrowUp} onPressStart={()=>beginJog(85,"Open")} onPressEnd={endJog}/>
-      </div>
-      <div style={{padding:"0 24px",display:"flex",marginBottom:10}}>
-        <ActionBtn label="STOP" icon={IconPlayerStopFilled} onClick={()=>{stopMovement();notify("Stopped");}} tone="stop"/>
-      </div>
+      {zoneOptions.length>0&&<div style={{padding:"0 24px",display:"flex",gap:9,marginBottom:10}}>
+        <ActionBtn label="Close" understated onPressStart={()=>beginJog(0,"Close")} onPressEnd={endJog}/>
+        <button type="button" className="atea-play-control" aria-label={moving?"Stop":"Play"} onClick={playPause} style={{"--play-accent":C.bronze,"--play-border":moving?"#dc7777":"#9bc9a5","--play-surface":C.surface,"--play-text":C.textMid}}>
+          <span key={moving?"stop":"play"} className="atea-play-control__face">
+            {moving?<IconPlayerStopFilled size={24}/>:<IconPlayerPlayFilled size={24}/>}
+            <span>{moving?"STOP":"PLAY"}</span>
+          </span>
+        </button>
+        <ActionBtn label="Open" understated onPressStart={()=>beginJog(ROOF_MAX_ANGLE,"Open")} onPressEnd={endJog}/>
+      </div>}
 
 
       {/* Zone selector at the bottom of the roof controls */}
       <div style={{padding:"0 24px"}}>
-        <div style={{fontSize:10,color:C.textDim,letterSpacing:.7,margin:"0 0 6px 3px",textTransform:"uppercase"}}>Roof zones</div>
-        <div style={{display:"flex",background:C.surface,borderRadius:14,padding:4,border:`1px solid ${C.border}`,gap:2}}>
-          {["All",...zoneNames].map((z,i)=>{
-            const active=(locked&&i===0)||(!locked&&zone===i-1&&i>0);
-            return <button key={i} onClick={()=>{if(i===0)setLocked(true);else{setLocked(false);setZone(i-1);}}} style={{flex:1,padding:"9px 2px",border:"none",borderRadius:10,cursor:"pointer",fontFamily:"inherit",fontSize:11,letterSpacing:0.1,transition:"all .2s ease",background:active?"#2e2b27":"transparent",color:active?C.bronze:C.textDim,fontWeight:active?500:400,boxShadow:active?"0 1px 7px rgba(0,0,0,.55)":"none"}}>{z}</button>;
+        {zoneOptions.length===0&&<div style={{color:C.textMid,fontSize:12,paddingBottom:10}}>Enable a roof zone in Installer Mode.</div>}
+        <div style={{display:"flex",background:C.surface,borderRadius:14,padding:4,border:`1px solid ${C.border2}`,gap:2}}>
+          {[...(zoneOptions.length>1?[{index:-1,name:"All"}]:[]),...zoneOptions].map(({name:z,index:i})=>{
+            const active=(locked&&i===-1)||((!locked||zoneOptions.length===1)&&zone===i);
+            return <button key={i} aria-pressed={active} onClick={()=>{if(i===-1)setLocked(true);else{setLocked(false);setZone(i);}}} style={{flex:1,minWidth:0,minHeight:44,padding:"12px 2px",border:`1px solid ${active?C.bronzeDim:"transparent"}`,borderRadius:10,cursor:"pointer",fontFamily:"inherit",fontSize:12,overflowWrap:"anywhere",letterSpacing:0.1,transition:"all .2s ease",background:active?"#2e2b27":"transparent",color:active?C.bronze:C.textMid,fontWeight:active?500:400,boxShadow:active?"0 1px 7px rgba(0,0,0,.55)":"none"}}>{z}</button>;
           })}
         </div>
       </div>
@@ -966,101 +995,6 @@ function ColourWheelSheet({color,brightness,onBrightness,onPreview,onCommit,onCl
 
 // ═══════════════════════════════════════════════════════════
 //  HAPTIC DIAL
-// ═══════════════════════════════════════════════════════════
-function HapticDial({angle,setAngle,lastARef,setAS,onCommit,onCenterTap,size=280}) {
-  const ref=useRef();
-  const dragging=useRef(false);
-  const S=size,CX=S/2,CY=S/2,RO=S*0.4214,RI=S*0.2929,scale=S/280;
-
-  useEffect(()=>{
-    const canvas=ref.current;if(!canvas)return;
-    const dpr=window.devicePixelRatio||1;
-    canvas.width=S*dpr;canvas.height=S*dpr;
-    canvas.style.width=S+"px";canvas.style.height=S+"px";
-    const ctx=canvas.getContext("2d");ctx.scale(dpr,dpr);
-    ctx.clearRect(0,0,S,S);
-    ctx.beginPath();ctx.arc(CX,CY,RO,0,Math.PI*2);ctx.fillStyle="#0b0a09";ctx.fill();
-    for(let i=0;i<=85;i++){
-      const t=i/85,a=-Math.PI*0.9+Math.PI*1.8*t;
-      const major=i%10===0,med=i%5===0&&!major,len=major?13:med?8:4;
-      const r1=RO-4,r2=r1-len,filled=i<=angle;
-      ctx.beginPath();ctx.moveTo(CX+r1*Math.cos(a),CY+r1*Math.sin(a));ctx.lineTo(CX+r2*Math.cos(a),CY+r2*Math.sin(a));
-      ctx.strokeStyle=filled?(major?"#c4a87a":med?"#9a7850":"#6a5030"):(major?"#3a3830":"#252320");
-      ctx.lineWidth=major?2:1;ctx.lineCap="round";ctx.stroke();
-    }
-    const aS=-Math.PI*0.9,aE=Math.PI*0.9;
-    ctx.beginPath();ctx.arc(CX,CY,RO-20,aS,aE);ctx.strokeStyle="#222120";ctx.lineWidth=6;ctx.lineCap="round";ctx.stroke();
-    if(angle>0){
-      const aP=aS+(aE-aS)*(angle/85);
-      const g=ctx.createLinearGradient(CX-RO,CY,CX+RO,CY);
-      g.addColorStop(0,"#8a6e50");g.addColorStop(1,"#c4a87a");
-      ctx.beginPath();ctx.arc(CX,CY,RO-20,aS,aP);ctx.strokeStyle=g;ctx.lineWidth=6;ctx.lineCap="round";ctx.stroke();
-    }
-    const tA=aS+(aE-aS)*(angle/85);
-    const tx=CX+(RO-20)*Math.cos(tA),ty=CY+(RO-20)*Math.sin(tA);
-    const glow=ctx.createRadialGradient(tx,ty,0,tx,ty,16);
-    glow.addColorStop(0,"rgba(196,168,122,0.25)");glow.addColorStop(1,"rgba(196,168,122,0)");
-    ctx.beginPath();ctx.arc(tx,ty,16,0,Math.PI*2);ctx.fillStyle=glow;ctx.fill();
-    ctx.beginPath();ctx.arc(tx,ty,8,0,Math.PI*2);ctx.fillStyle="white";ctx.shadowColor="rgba(0,0,0,0.6)";ctx.shadowBlur=12;ctx.fill();ctx.shadowBlur=0;
-    ctx.beginPath();ctx.arc(tx,ty,3.5,0,Math.PI*2);ctx.fillStyle="#c4a87a";ctx.fill();
-    ctx.beginPath();ctx.arc(CX,CY,RI,0,Math.PI*2);ctx.fillStyle="#030303";ctx.fill();ctx.strokeStyle="#3b332b";ctx.lineWidth=1;ctx.stroke();
-    const pct=Math.round((angle/85)*100);
-    ctx.textAlign="center";ctx.fillStyle="#f0ece4";
-    ctx.font=`500 ${46*scale}px "Helvetica Neue", Helvetica, Roboto, Arial, sans-serif`;ctx.fillText(pct,CX,CY+12*scale);
-    ctx.font=`400 ${10*scale}px "Helvetica Neue", Helvetica, Roboto, Arial, sans-serif`;ctx.fillStyle="#7a7068";ctx.fillText("% OPEN",CX,CY+30*scale);
-    ctx.font=`400 ${8*scale}px "Helvetica Neue", Helvetica, Roboto, Arial, sans-serif`;ctx.fillStyle="#3a3830";
-    ctx.fillText("CLOSED",CX-76*scale,CY+82*scale);ctx.fillText("OPEN",CX+68*scale,CY+82*scale);
-  },[angle,S,CX,CY,RO,RI,scale]);
-
-  const getA=(e)=>{
-    const canvas=ref.current;if(!canvas)return null;
-    const rect=canvas.getBoundingClientRect();
-    const cx=e.touches?e.touches[0].clientX:e.clientX;
-    const cy=e.touches?e.touches[0].clientY:e.clientY;
-    const dx=cx-rect.left-CX,dy=cy-rect.top-CY;
-    const dist=Math.sqrt(dx*dx+dy*dy);
-    if(dist<RI-5||dist>RO+10)return null;
-    let deg=Math.atan2(dy,dx)*(180/Math.PI);
-    const aSD=-162,sweep=324;
-    if(deg<aSD)deg+=360;if(deg>aSD+sweep+180)deg-=360;
-    const t=(deg-aSD)/sweep;
-    if(t<0||t>1)return null;
-    return Math.round(t*85);
-  };
-
-  const onMove=(e)=>{
-    if(!dragging.current)return;e.preventDefault();
-    const a=getA(e);if(a===null)return;
-    if(a!==lastARef.current){
-      vibrate(a%10===0?18:a%5===0?10:5);
-      lastARef.current=a;setAngle(a);setAS(null);
-    }
-  };
-
-  const onStart=(e)=>{
-    const canvas=ref.current;if(!canvas)return;
-    const rect=canvas.getBoundingClientRect();
-    const cx=e.touches?e.touches[0].clientX:e.clientX;
-    const cy=e.touches?e.touches[0].clientY:e.clientY;
-    const dx=cx-rect.left-CX,dy=cy-rect.top-CY;
-    if(Math.sqrt(dx*dx+dy*dy)<=RI-5){onCenterTap?.();return;}
-    const a=getA(e);if(a===null)return;dragging.current=true;vibrate(8);setAngle(a);lastARef.current=a;setAS(null);
-  };
-  const onEnd=()=>{if(dragging.current)onCommit(lastARef.current);dragging.current=false;};
-
-  return(
-    <div style={{position:"relative",width:S,height:S}}>
-      <canvas ref={ref} style={{display:"block",cursor:"pointer",touchAction:"none"}}
-        onMouseDown={onStart} onMouseMove={onMove} onMouseUp={onEnd} onMouseLeave={onEnd}
-        onTouchStart={onStart} onTouchMove={onMove} onTouchEnd={onEnd}/>
-      <button type="button" aria-label="Set target position" onClick={onCenterTap} className="target-center-hit" style={{position:"absolute",left:"50%",top:"50%",width:RI*2-10,height:RI*2-10,border:0,borderRadius:"50%",background:"transparent",padding:0,cursor:"pointer"}}/>
-      <div style={{position:"absolute",inset:0,borderRadius:"50%",pointerEvents:"none",boxShadow:"inset 0 0 55px rgba(0,0,0,0.88),0 22px 60px rgba(0,0,0,0.82),0 0 0 1px rgba(196,168,122,0.05)"}}/>
-    </div>
-  );
-}
-
-// ═══════════════════════════════════════════════════════════
-//  MUSIC SHEET
 // ═══════════════════════════════════════════════════════════
 function MusicSheet({onClose,playing,setPlaying,track,svcId,setSvcId,volume,setVol,btConn,skipNext,skipPrev,progress,setProgress,notify,svc,audioSrc,audioDuration,loadAudioFile,openProvider,openBluetoothSettings}) {
   const [tab,setTab]=useState("player");
@@ -1255,7 +1189,7 @@ function SettingsScreen({zones,angle,locked,setLocked,weatherAuto,setWA,sunriseM
           <img src="/brand/alluminix-powered-by-atea.png" alt="Alluminix powered by Atea Automation" style={{display:"block",width:"100%",height:"auto",objectFit:"contain"}}/>
         </a>
         <div style={{fontSize:9,letterSpacing:0.5,color:C.textDim,marginBottom:12}}>ZONES</div>
-        {zones.map((z,i)=><SR key={i} label={z} desc={`Zone ${i+1} · LINAK LA25 · Active`}><div style={{fontSize:11,color:C.bronze,background:C.surface2,border:`1px solid ${C.border2}`,padding:"4px 12px",borderRadius:20}}>{locked?angle:"—"}°</div></SR>)}
+        {zones.map(({name:z,index:i})=><SR key={i} label={z} desc={`Zone ${i+1} · LINAK LA25 · Active`}><div style={{fontSize:11,color:C.bronze,background:C.surface2,border:`1px solid ${C.border2}`,padding:"4px 12px",borderRadius:20}}>{locked?angle:"—"}°</div></SR>)}
         <div style={{marginTop:22,paddingTop:20,borderTop:`1px solid ${C.border}`}}>
           <div style={{fontSize:9,letterSpacing:0.5,color:C.textDim,marginBottom:12}}>DEVICE</div>
           {[["Device",deviceState.deviceId||"Not reported"],["Firmware",deviceState.firmware||"Not reported"],["Signal",typeof deviceState.rssi==="number"?`${deviceState.rssi} dBm`:"Not reported"],["LED","Warm White"],["Heater","Bromac 230V"],["Cloud",deviceState.connection==="online"?"● Connected":"○ Offline"]].map(([l,v])=><SR key={l} label={l} desc={v}/>)}
@@ -1296,7 +1230,8 @@ function SettingsScreen({zones,angle,locked,setLocked,weatherAuto,setWA,sunriseM
 // ═══════════════════════════════════════════════════════════
 function InstallerApp({onBack}) {
   const [step,setStep]=useState(0);
-  const [zones,setZones]=useState([{name:"Zone 1",on:true},{name:"Zone 2",on:true},{name:"Zone 3",on:false},{name:"Zone 4",on:false}]);
+  const [zones,setZones]=useState(loadZoneConfiguration);
+  useEffect(()=>{try{saveZoneConfiguration(zones);}catch{ /* Keep editing available if storage is full. */ }},[zones]);
   const [windOn,setWindOn]=useState(false);
   const [windThr,setWindThr]=useState(40);
   const [windCalSpeed,setWindCalSpeed]=useState(40);
@@ -1362,7 +1297,6 @@ function InstallerApp({onBack}) {
   const updateZoneName=(index,name)=>{
     setZones(current=>{
       const next=current.map((item,i)=>i===index?{...item,name}:item);
-      try{localStorage.setItem(ZONE_NAMES_KEY,JSON.stringify(next.map(item=>item.name)));}catch{}
       return next;
     });
   };
@@ -1374,14 +1308,14 @@ function InstallerApp({onBack}) {
     try{
       await bleProvisioningService.sendInstallerTest({cmd:"calibrate",zone:index+1,point});
       setCalibration(current=>({...current,[index]:{...current[index],[point]:true}}));
-      notify(`${zones[index].name} ${point==="open"?"100":"0"}% endpoint saved`);
+      notify(`${zoneLabel(zones[index],index)} ${point==="open"?"100":"0"}% endpoint saved`);
     }catch(error){notify(error instanceof Error?error.message:"Could not save calibration point");}
   };
   const approveCalibration=async(index)=>{
     const item=calibration[index];
     if(!item?.open||!item?.close){notify("Set both 100% and 0% before approving");return;}
     setCalibration(current=>({...current,[index]:{...current[index],approved:true}}));
-    notify(`${zones[index].name} calibration approved`);
+    notify(`${zoneLabel(zones[index],index)} calibration approved`);
   };
   const leaveInstaller=()=>onBack();
   const changeInstallerDevice=async()=>{
@@ -1488,11 +1422,11 @@ function InstallerApp({onBack}) {
                 <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:z.on?12:0}}>
                   <div style={{display:"flex",gap:10,alignItems:"center"}}>
                     <div style={{width:30,height:30,borderRadius:8,background:z.on?"#c4a87a18":"#1e293b",border:`1px solid ${z.on?"#c4a87a33":"#334155"}`,display:"flex",alignItems:"center",justifyContent:"center",color:z.on?"#c4a87a":C.textDim,fontSize:11,fontWeight:400}}>Z{i+1}</div>
-                    <span style={{color:C.text,fontSize:13,fontWeight:400}}>{z.name}</span>
+                    <span style={{color:C.text,fontSize:13,fontWeight:400}}>{zoneLabel(z,i)}</span>
                   </div>
                   <LuxTog on={z.on} onToggle={()=>setZones(zz=>zz.map((x,j)=>j===i?{...x,on:!x.on}:x))}/>
                 </div>
-                {z.on&&<input value={z.name} onChange={e=>updateZoneName(i,e.target.value)} style={{...iSty,background:"#111110",border:`1px solid #2a2826`,color:C.text}}/>}
+                {z.on&&<input aria-label={`Zone ${i+1} name`} placeholder={`Zone ${i+1}`} value={z.name} onChange={e=>updateZoneName(i,e.target.value)} style={{...iSty,background:"#111110",border:`1px solid #2a2826`,color:C.text}}/>}
               </div>
             ))}
           </div>
@@ -1564,17 +1498,17 @@ function InstallerApp({onBack}) {
               return(
                 <div key={i} style={{background:"#1a1917",border:`1px solid ${result?.approved?"#22c55e33":"#2a2826"}`,borderRadius:14,padding:"14px 16px",marginBottom:8}}>
                   <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10}}>
-                    <span style={{color:C.text,fontSize:13,fontWeight:400}}>{z.name}</span>
+                    <span style={{color:C.text,fontSize:13,fontWeight:400}}>{zoneLabel(z,i)}</span>
                     <span style={{color:result?.approved?"#22c55e":C.textDim,fontSize:11}}>{result?.approved?"Calibrated":"Pending"}</span>
                   </div>
                   <div style={{fontSize:10,color:C.textDim,marginBottom:7}}>1. CLOSE TO ENDPOINT</div>
                   <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8}}>
-                    <ActionBtn label="Hold Close" icon={IconArrowDown} onPressStart={()=>{sendInstallerCommand({cmd:"louver",zone:i+1,open:false,angle:0});notify(`${z.name} closing`);}} onPressEnd={()=>sendInstallerCommand({cmd:"stop",zone:i+1})}/>
+                    <ActionBtn label="Hold Close" icon={IconArrowDown} onPressStart={()=>{sendInstallerCommand({cmd:"louver",zone:i+1,open:false,angle:0});notify(`${zoneLabel(z,i)} closing`);}} onPressEnd={()=>sendInstallerCommand({cmd:"stop",zone:i+1})}/>
                     <button onClick={()=>setCalibrationPoint(i,"close")} style={{background:"#111110",border:"1px solid #f8717155",borderRadius:9,padding:"9px 4px",color:"#f87171",fontSize:10,fontFamily:"inherit"}}>{result?.close?"0% saved":"Set 0%"}</button>
                   </div>
                   <div style={{fontSize:10,color:C.textDim,margin:"14px 0 7px"}}>2. OPEN TO ENDPOINT</div>
                   <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8}}>
-                    <ActionBtn label="Hold Open" icon={IconArrowUp} onPressStart={()=>{sendInstallerCommand({cmd:"louver",zone:i+1,open:true,angle:85});notify(`${z.name} opening`);}} onPressEnd={()=>sendInstallerCommand({cmd:"stop",zone:i+1})}/>
+                    <ActionBtn label="Hold Open" icon={IconArrowUp} onPressStart={()=>{sendInstallerCommand({cmd:"louver",zone:i+1,open:true,angle:85});notify(`${zoneLabel(z,i)} opening`);}} onPressEnd={()=>sendInstallerCommand({cmd:"stop",zone:i+1})}/>
                     <button onClick={()=>setCalibrationPoint(i,"open")} style={{background:"#111110",border:"1px solid #22d3ee55",borderRadius:9,padding:"9px 4px",color:"#22d3ee",fontSize:10,fontFamily:"inherit"}}>{result?.open?"100% saved":"Set 100%"}</button>
                   </div>
                   <button onClick={()=>approveCalibration(i)} disabled={!result?.open||!result?.close||result?.approved} style={{width:"100%",marginTop:12,background:result?.approved?"#14532d22":"#c4a87a18",border:`1px solid ${result?.approved?"#22c55e55":"#c4a87a55"}`,borderRadius:9,padding:"12px",color:result?.approved?"#4ade80":C.bronze,fontSize:11,fontFamily:"inherit",opacity:(!result?.open||!result?.close)?0.45:1}}>{result?.approved?"Travel time saved":"Save timed travel"}</button>
@@ -1607,7 +1541,7 @@ function InstallerApp({onBack}) {
         {step===5&&(
           <div style={{animation:"fadeUp 0.3s ease"}}>
             <IH title="Installation Complete" sub="Review · lock installer settings · hand off"/>
-            <InfoCard title="✓ Summary" color="#22c55e" rows={[{l:"Device",v:deviceState.deviceId||bleState.lastMessage?.deviceId||"Not connected"},{l:"Active Zones",v:enabled.map(z=>z.name).join(", ")||"None"},{l:"Wind Sensor",v:windOn?`On · ${windThr}km/h`:"Not installed"},{l:"Rain Sensor",v:"Active · auto-close"},{l:"Heater",v:heaterOn?"Bromac 230V":"Disabled"},{l:"Warm white",v:warmWhiteOn?"Installed":"Disabled"},{l:"RGB colour",v:rgbOn?"Installed":"Disabled"},{l:"WiFi",v:wifiOk?"Connected":"⚠ Not verified"},{l:"Cloud",v:wifiOk?"Atea · Live":"Offline"}]}/>
+            <InfoCard title="✓ Summary" color="#22c55e" rows={[{l:"Device",v:deviceState.deviceId||bleState.lastMessage?.deviceId||"Not connected"},{l:"Active Zones",v:enabledZoneOptions(zones).map(z=>z.name).join(", ")||"None"},{l:"Wind Sensor",v:windOn?`On · ${windThr}km/h`:"Not installed"},{l:"Rain Sensor",v:"Active · auto-close"},{l:"Heater",v:heaterOn?"Bromac 230V":"Disabled"},{l:"Warm white",v:warmWhiteOn?"Installed":"Disabled"},{l:"RGB colour",v:rgbOn?"Installed":"Disabled"},{l:"WiFi",v:wifiOk?"Connected":"⚠ Not verified"},{l:"Cloud",v:wifiOk?"Atea · Live":"Offline"}]}/>
             <div style={{background:"#0b2114",border:"1px solid #22c55e66",borderRadius:12,padding:"13px 14px",marginTop:12,fontSize:11,color:"#86efac",lineHeight:1.6,display:"flex",gap:9,alignItems:"flex-start",fontWeight:600}}><IconShieldCheck size={22} stroke={1.8} color="#4ade80"/><span>INSTALLER SETTINGS LOCKED<br/><span style={{fontSize:10,fontWeight:400,color:"#86efac"}}>Homeowner can only rename zones and control devices.</span></span></div>
             <button onClick={completeHandoff} disabled={!wifiOk||provisioningBusy} style={{...iBtn("#22c55e"),color:"#86efac",fontWeight:500,marginTop:14,opacity:wifiOk?1:.45}}>Lock Setup & Hand Off</button>
             <button onClick={leaveInstaller} style={{width:"100%",marginTop:10,padding:"13px",background:"transparent",border:`1px solid ${C.border}`,borderRadius:12,color:C.textDim,fontSize:12,cursor:"pointer",fontFamily:"inherit"}}>Back to Login</button>
@@ -1631,13 +1565,31 @@ function Card({children}){return<div style={{background:"linear-gradient(145deg,
 function LuxTog({on,onToggle,label="Toggle setting"}){return<button type="button" aria-label={label} aria-pressed={on} onClick={onToggle} style={{width:46,height:26,border:"none",padding:0,borderRadius:13,background:on?C.bronzeDim:"#2a2826",position:"relative",cursor:"pointer",transition:"background 0.3s cubic-bezier(.4,0,.2,1)",flexShrink:0}}><span aria-hidden="true" style={{display:"block",width:20,height:20,borderRadius:"50%",background:on?"white":"#5a5450",position:"absolute",top:3,left:on?23:3,transition:"left 0.3s cubic-bezier(.4,0,.2,1)",boxShadow:on?"0 1px 6px rgba(0,0,0,0.35)":"none"}}/></button>;}
 function SR({label,desc,children}){return<div style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"14px 0",borderBottom:`1px solid ${C.border}`}}><div><div style={{fontSize:13,color:C.text,fontWeight:400,letterSpacing:0.2}}>{label}</div>{desc&&<div style={{fontSize:10,color:C.textDim,marginTop:3,fontWeight:400}}>{desc}</div>}</div>{children}</div>;}
 function StatPill({label,value,alert,active,onClick}){const Tag=onClick?"button":"div";return <Tag type={onClick?"button":undefined} onClick={onClick} aria-label={onClick?`${label}: ${value}`:undefined} style={{flex:1,background:active?"linear-gradient(145deg,rgba(196,168,122,.18),rgba(92,67,42,.12))":alert?"rgba(196,168,122,0.07)":C.surface,border:`1px solid ${active?C.bronze:alert?C.bronzeDim+"44":C.border}`,borderRadius:14,padding:"10px 8px",textAlign:"center",fontFamily:"inherit",cursor:onClick?"pointer":"default",boxShadow:active?"0 8px 24px rgba(196,168,122,.12)":"none",transition:"all .18s ease"}}><div style={{fontSize:8,color:active?C.bronze:C.textDim,letterSpacing:0.2,marginBottom:4}}>{label.toUpperCase()}</div><div style={{fontSize:12,color:active||alert?C.bronze:C.textMid,fontWeight:400}}>{value}</div></Tag>;}
-function ActionBtn({label,icon:Icon,onClick,onPressStart,onPressEnd,tone,fullWidth=false}){
+export function ActionBtn({label,icon:Icon,onClick,onPressStart,onPressEnd,tone,fullWidth=false,understated=false}){
   const stop=tone==="stop",hold=Boolean(onPressStart),[pressed,setPressed]=useState(false),pressedRef=useRef(false);
-  const start=event=>{if(!hold||pressedRef.current)return;event.preventDefault();event.currentTarget.setPointerCapture?.(event.pointerId);pressedRef.current=true;setPressed(true);vibrate(12);onPressStart();};
+  const [beat,setBeat]=useState(false);
+  useEffect(()=>{
+    if(!pressed||!understated)return;
+    let flash;
+    const tick=()=>{if(!pressedRef.current)return;controlTick();setBeat(true);clearTimeout(flash);flash=setTimeout(()=>setBeat(false),110);};
+    tick();const timer=setInterval(tick,360);
+    return()=>{clearInterval(timer);clearTimeout(flash);setBeat(false);cancelControlTick();};
+  },[pressed,understated]);
+  const releaseRef=useRef(onPressEnd);releaseRef.current=onPressEnd;
+  useEffect(()=>{
+    const release=()=>{if(pressedRef.current){pressedRef.current=false;setPressed(false);releaseRef.current?.();}};
+    const hidden=()=>{if(document.hidden)release();};
+    window.addEventListener("blur",release);document.addEventListener("visibilitychange",hidden);
+    return()=>{window.removeEventListener("blur",release);document.removeEventListener("visibilitychange",hidden);if(pressedRef.current){pressedRef.current=false;releaseRef.current?.();}};
+  },[]);
+  const start=event=>{if(!hold||pressedRef.current||!event.isPrimary||event.button!==0)return;event.preventDefault();event.currentTarget.setPointerCapture?.(event.pointerId);pressedRef.current=true;setPressed(true);vibrate(12);onPressStart();};
   const end=event=>{if(!hold||!pressedRef.current)return;pressedRef.current=false;setPressed(false);onPressEnd?.();try{event.currentTarget.releasePointerCapture?.(event.pointerId);}catch{}}
   const keyDown=event=>{if(hold&&(event.key===" "||event.key==="Enter")){event.preventDefault();if(!pressedRef.current){pressedRef.current=true;setPressed(true);vibrate(12);onPressStart();}}};
   const keyUp=event=>{if(hold&&(event.key===" "||event.key==="Enter")&&pressedRef.current){event.preventDefault();pressedRef.current=false;setPressed(false);onPressEnd?.();}};
-  return <button aria-label={hold?`Hold to ${label.toLowerCase()}, release to stop`:label} onClick={hold?undefined:onClick} onPointerDown={start} onPointerUp={end} onPointerCancel={end} onLostPointerCapture={end} onKeyDown={keyDown} onKeyUp={keyUp} style={{flex:1,width:fullWidth?"100%":undefined,background:pressed?"linear-gradient(145deg,#4a3a29,#21170f)":stop?"linear-gradient(145deg,#5b1717,#250909)":"linear-gradient(145deg,#191816,#0b0b0a)",border:`1px solid ${pressed?"#c4a87a":stop?"#8f2626":C.border}`,borderRadius:16,padding:"14px 8px",cursor:"pointer",display:"flex",flexDirection:"column",alignItems:"center",gap:7,transition:"all 0.12s cubic-bezier(.4,0,.2,1)",fontFamily:"inherit",boxShadow:pressed?"inset 0 4px 12px rgba(0,0,0,.6),0 0 0 2px rgba(196,168,122,.12)":stop?"0 10px 28px rgba(120,20,20,0.35)":"0 10px 25px rgba(0,0,0,.32)",transform:pressed?"translateY(2px) scale(.98)":"none",touchAction:"none"}}>{Icon&&<Icon size={24} stroke={1.8} color={stop?"#ff8a8a":pressed?C.bronze:C.textMid}/>}<span style={{fontSize:stop?14:12,letterSpacing:0.45,color:stop?"#ff8a8a":pressed?C.bronze:C.textMid,fontWeight:600}}>{hold?(pressed?"RELEASE TO STOP":`HOLD TO ${label.toUpperCase()}`):label.toUpperCase()}</span></button>;
+  if(understated)return <button type="button" className={`atea-hold-control${pressed?" is-held":""}${pressed&&beat?" is-beat":""}`} aria-label={`Hold to ${label.toLowerCase()}, release to stop`} onPointerDown={start} onPointerUp={end} onPointerCancel={end} onLostPointerCapture={end} onBlur={end} onKeyDown={keyDown} onKeyUp={keyUp} style={{"--hold-accent":C.bronze,"--hold-muted":C.textMid,"--hold-border":C.border2,"--hold-surface":C.surface,"--hold-text":C.text}}>
+    <span className="atea-hold-control__label">{label.toUpperCase()}</span>
+  </button>;
+  return <button aria-label={hold?`Hold to ${label.toLowerCase()}, release to stop`:label} onClick={hold?undefined:onClick} onPointerDown={start} onPointerUp={end} onPointerCancel={end} onLostPointerCapture={end} onBlur={end} onKeyDown={keyDown} onKeyUp={keyUp} style={{flex:1,width:fullWidth?"100%":undefined,background:pressed?"linear-gradient(145deg,#4a3a29,#21170f)":stop?"linear-gradient(145deg,#5b1717,#250909)":"linear-gradient(145deg,#191816,#0b0b0a)",border:`1px solid ${pressed?"#c4a87a":stop?"#8f2626":C.border}`,borderRadius:16,padding:"14px 8px",cursor:"pointer",display:"flex",flexDirection:"column",alignItems:"center",gap:7,transition:"all 0.12s cubic-bezier(.4,0,.2,1)",fontFamily:"inherit",boxShadow:pressed?"inset 0 4px 12px rgba(0,0,0,.6),0 0 0 2px rgba(196,168,122,.12)":stop?"0 10px 28px rgba(120,20,20,0.35)":"0 10px 25px rgba(0,0,0,.32)",transform:pressed?"translateY(2px) scale(.98)":"none",touchAction:"none"}}>{Icon&&<Icon size={24} stroke={1.8} color={stop?"#ff8a8a":pressed?C.bronze:C.textMid}/>}<span style={{fontSize:stop?14:12,letterSpacing:0.45,color:stop?"#ff8a8a":pressed?C.bronze:C.textMid,fontWeight:600}}>{hold?(pressed?"RELEASE TO STOP":`HOLD TO ${label.toUpperCase()}`):label.toUpperCase()}</span></button>;
 }
 function Toast({msg}){return<div className="atea-toast" style={{position:"fixed",bottom:110,left:"50%",transform:"translateX(-50%)",background:"rgba(26,25,23,0.97)",backdropFilter:"blur(20px)",border:`1px solid ${C.border2}`,color:C.textMid,fontSize:11,padding:"10px 22px",borderRadius:24,letterSpacing:0.5,zIndex:999,whiteSpace:"nowrap",animation:"fadeUp 0.3s ease",fontFamily:"var(--font-ui)"}}>{msg}</div>;}
 function InfoCard({rows,title,color}){return<div className="atea-installer-info" style={{background:"#0a0908",border:`1px solid ${color?color+"33":C.border}`,borderRadius:14,overflow:"hidden",marginTop:12}}>{title&&<div style={{background:`${color}14`,borderBottom:`1px solid ${color}22`,padding:"8px 14px",color,fontSize:11,fontWeight:400,letterSpacing:0.5}}>{title}</div>}{rows.map((r,i)=><div className="atea-installer-info__row" key={i} style={{display:"flex",justifyContent:"space-between",padding:"10px 14px",borderBottom:i<rows.length-1?"1px solid #111110":"none"}}><span className="atea-installer-info__label" style={{color:C.textDim,fontSize:12,fontWeight:400}}>{r.l}</span><span className="atea-installer-info__value" style={{color:r.c||C.textMid,fontSize:12,fontWeight:400}}>{r.v}</span></div>)}</div>;}

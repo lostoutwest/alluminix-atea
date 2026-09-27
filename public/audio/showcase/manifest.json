@@ -1,0 +1,42 @@
+[
+  {
+    "file": "cicadas.mp3",
+    "bytes": 385038,
+    "sha256": "39b87110ec0d4a4d60ddca62fb2447edd252fba859ffaba5b1e38d3d6b0848dd"
+  },
+  {
+    "file": "crickets.mp3",
+    "bytes": 353218,
+    "sha256": "b45e144bbdb3ac5941e1faf3446640a85caabfffa351894d7a51688798efbe36"
+  },
+  {
+    "file": "funky-house.mp3",
+    "bytes": 512895,
+    "sha256": "af603670e74a6be80a849674829a91738d7d5b5b00cdad2bebe9b04e634e8eff"
+  },
+  {
+    "file": "lounge.mp3",
+    "bytes": 513312,
+    "sha256": "e2b8483a06922b9bd9443e700e0af9e2385d16a6c293d41d42b1eb093111b720"
+  },
+  {
+    "file": "morning.mp3",
+    "bytes": 384983,
+    "sha256": "e0c4e93d5a684adfb73a794cbea5ffaaf63fc59812becd3191ae51347681674c"
+  },
+  {
+    "file": "party.mp3",
+    "bytes": 481611,
+    "sha256": "bcc2f513b55e42e4d26e9b4c31f09e45214b8b0d6c5e6983e146d59acd63cd4d"
+  },
+  {
+    "file": "rain.mp3",
+    "bytes": 225232,
+    "sha256": "e8021db89227702a69ab52e1e1320e63f98f9d8d08881ff917e61cd31cb40723"
+  },
+  {
+    "file": "thunder.mp3",
+    "bytes": 288434,
+    "sha256": "647107ddb3b96e8bef3cf5c3bd40421478f803095c35ba9392b817484d24d1b4"
+  }
+]

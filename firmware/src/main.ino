@@ -127,20 +127,16 @@
 // firmware/secrets.example.h when setting up a fresh checkout.
 
 // ── GPIO MAP ───────────────────────────────────────────────────
-// Pins for the XIAO ESP32-C6 demo prototype. The BTS7960 uses separate
-// RPWM/LPWM inputs; only one is driven at a time. The two 24V LED runs each
-// use their own PWM input.
-// Unused zones are deliberately unmapped so the legacy S3 pin map cannot leak
-// into the C6 build.
+// ESP32-C6 Nano profile: IBT-2 actuator, two LED PWM modules, and wall inputs.
+// Unused zones are deliberately unmapped.
 #if defined(CONFIG_IDF_TARGET_ESP32C6)
-const int RELAY_EXTEND[MAX_ZONES]  = {D8, -1, -1, -1};  // D8 = GPIO19 → BTS7960 RPWM
-const int RELAY_RETRACT[MAX_ZONES] = {D9, -1, -1, -1};  // D9 = GPIO20 → BTS7960 LPWM
-const int PROTOTYPE_ACTUATOR_PWM   = -1;
-const int WALL_OPEN_PIN             = D3;                 // D3 = GPIO21, switch to GND
-const int WALL_CLOSE_PIN            = D4;                 // D4 = GPIO22, switch to GND
-const int WALL_LIGHT_PIN            = D1;                 // D1 = GPIO1, maintained switch to GND
-const int BENCH_LIGHT_PWM_1         = D5;                 // D5 = GPIO23 → PWM module 1
-const int BENCH_LIGHT_PWM_2         = D6;                 // D6 = GPIO16 → PWM module 2
+const int RELAY_EXTEND[MAX_ZONES]  = {19, -1, -1, -1};  // GPIO19 → IBT-2 RPWM
+const int RELAY_RETRACT[MAX_ZONES] = {20, -1, -1, -1};  // GPIO20 → IBT-2 LPWM
+const int WALL_OPEN_PIN             = 21;                 // GPIO21, switch to GND
+const int WALL_CLOSE_PIN            = 22;                 // GPIO22, switch to GND
+const int WALL_LIGHT_PIN            = 1;                  // GPIO1, maintained switch to GND
+const int BENCH_LIGHT_PWM_1         = 6;                  // GPIO6 -> LED MOSFET TRIG/PWM
+const int BENCH_LIGHT_PWM_2         = 7;                  // GPIO7 -> LED MOSFET TRIG/PWM module 2
 const int ADC_FEEDBACK[MAX_ZONES]  = {-1, -1, -1, -1};
 #else
 const int RELAY_EXTEND[MAX_ZONES]  = {18, 20, 35, 37};
@@ -157,22 +153,32 @@ const int BENCH_LIGHT_PWM_2         = -1;
 const int ADC_FEEDBACK[MAX_ZONES]  = {1, 2, 3, 4};
 #endif
 
+#if defined(CONFIG_IDF_TARGET_ESP32C6)
+// The C6 uses BENCH_LIGHT_PWM_1/2; never inherit the legacy zone outputs.
+const int LED_PWM[MAX_ZONES]       = {-1, -1, -1, -1};
+#else
 // Legacy full-hardware LED MOSFET PWM pins per zone
 const int LED_PWM[MAX_ZONES]       = {5, 6, 7, 8};
+#endif
 
 constexpr uint32_t HC160_PWM_FREQ = 15000;
 constexpr uint8_t HC160_PWM_RESOLUTION = 8;
-constexpr uint8_t HC160_PWM_MAX = 250; // HC-160A accepts 0–98% duty
-constexpr uint8_t BTS7960_RPWM_CHANNEL = 4;
-constexpr uint8_t BTS7960_LPWM_CHANNEL = 7;
-constexpr uint8_t DEMO_LIGHT_PWM_CHANNEL_1 = 5;
-constexpr uint8_t DEMO_LIGHT_PWM_CHANNEL_2 = 6;
+constexpr uint8_t HC160_PWM_MAX = 250;
+constexpr uint8_t DEMO_LIGHT_PWM_MAX = 255;
+constexpr bool DEMO_LIGHT_ACTIVE_LOW = true;
+constexpr uint8_t BTS7960_RPWM_CHANNEL = 0;
+constexpr uint8_t BTS7960_LPWM_CHANNEL = 1;
+constexpr uint8_t DEMO_LIGHT_PWM_CHANNEL_1 = 2;
+constexpr uint8_t DEMO_LIGHT_PWM_CHANNEL_2 = 3;
 
 // Other
 #define PIN_HEATER_RELAY    9    // Active LOW (230V relay coil)
 #define PIN_RAIN_SENSOR     10   // Analog — dry=high, wet=low
 #define PIN_WIND_PULSE      11   // Interrupt — anemometer pulse
-#if defined(CONFIG_IDF_TARGET_ESP32C6)
+#if defined(ATEA_C6_NANO)
+// No board-specific status LED has been confirmed for this Nano.
+const int PIN_STATUS_LED = -1;
+#elif defined(CONFIG_IDF_TARGET_ESP32C6)
 const int PIN_STATUS_LED = LED_BUILTIN;
 #else
 const int PIN_STATUS_LED = 2;    // Onboard LED
@@ -218,7 +224,7 @@ struct ZoneState {
   unsigned long prototypeRunMs = PROTOTYPE_JOG_MS;
   unsigned long timedTravelMs = ACTUATOR_RUNTIME_MS;
   // Calibration (from installer, stored in NVS)
-  float   openLimit     = 85.0f;
+  float   openLimit     = 160.0f;
   float   closeLimit    = 0.0f;
   int     feedbackMin   = 200;   // ADC at full close
   int     feedbackMax   = 3700;  // ADC at full open
@@ -481,7 +487,8 @@ void setup() {
     }
     if (PROTOTYPE_HBRIDGE) {
       Serial.printf(
-        "XIAO C6 BTS7960 armed: RPWM=D8/GPIO19, LPWM=D9/GPIO20, D10 unused, wall OPEN=D3/GPIO21, wall CLOSE=D4/GPIO22, wall LIGHT=D1/GPIO1, LED PWM1=D5/GPIO23, LED PWM2=D6/GPIO16, max pulse=%dms\n",
+        "C6 IBT-2 armed: RPWM=GPIO19, LPWM=GPIO20, GPIO18 unused, wall OPEN=GPIO21, wall CLOSE=GPIO22, wall LIGHT=GPIO1, LED PWM1=GPIO%d, LED PWM2=GPIO%d, max pulse=%dms\n",
+        BENCH_LIGHT_PWM_1, BENCH_LIGHT_PWM_2,
         PROTOTYPE_JOG_MS
       );
     }
@@ -496,7 +503,7 @@ void setup() {
   wifiClient.setCACert(MQTT_ROOT_CA);
   mqtt.setServer(MQTT_HOST, MQTT_PORT);
   mqtt.setCallback(onMqttMessage);
-  mqtt.setBufferSize(1024);
+  mqtt.setBufferSize(3072);
   connectMQTT();
 
   loadSchedules();
@@ -506,6 +513,9 @@ void setup() {
   applyHeater();
 
   Serial.println("✓ Ready");
+#if defined(ATEA_C6_NANO)
+  Serial.println("ATEA C6 NANO READY: LED MOSFET PWM=GPIO6; USB serial=115200");
+#endif
   statusBlinks(3);
 }
 
@@ -566,7 +576,9 @@ void loop() {
 
   // ── Publish state heartbeat every 30s or on change ──
   const bool changed = stateChanged;
-  if (changed || (now - lastStatePublish > 30000)) {
+  bool roofMoving = false;
+  for (int i = 0; i < MAX_ZONES; i++) roofMoving = roofMoving || zones[i].moving;
+  if (changed || (now - lastStatePublish > (roofMoving ? 250UL : 30000UL))) {
     lastStatePublish = now;
     stateChanged = false;
     publishState();
@@ -576,9 +588,9 @@ void loop() {
   // ── Status LED ──
   if (HARDWARE_GPIO_ENABLED) {
     if (mqtt.connected()) {
-      digitalWrite(PIN_STATUS_LED, (now / 2000) % 2);  // Slow blink
+      if (PIN_STATUS_LED >= 0) digitalWrite(PIN_STATUS_LED, (now / 2000) % 2);  // Slow blink
     } else {
-      digitalWrite(PIN_STATUS_LED, (now / 200) % 2);   // Fast blink
+      if (PIN_STATUS_LED >= 0) digitalWrite(PIN_STATUS_LED, (now / 200) % 2);   // Fast blink
     }
   }
 }
@@ -688,7 +700,7 @@ void onMqttMessage(char* topic, byte* payload, unsigned int length) {
     bool openCmd = doc["open"] | false;
     float angle  = doc["angle"] | (openCmd ? 60.0f : 0.0f);
 
-    if (!isfinite(angle) || angle < 0.0f || angle > 90.0f || zoneIdx < -1 || zoneIdx > MAX_ZONES) {
+    if (!isfinite(angle) || angle < 0.0f || angle > 160.0f || zoneIdx < -1 || zoneIdx > MAX_ZONES) {
       Serial.println("  Louver command rejected: invalid zone or angle");
       return;
     }
@@ -711,7 +723,6 @@ void onMqttMessage(char* topic, byte* payload, unsigned int length) {
       return;
     }
     if (doc.containsKey("on"))         sys.ledOn      = doc["on"].as<bool>();
-    if (PROTOTYPE_HBRIDGE && !wallLightStable) sys.ledOn = false;
     if (doc.containsKey("brightness")) sys.brightness = constrain(doc["brightness"].as<int>(), 0, 255);
     if (doc.containsKey("r"))          sys.ledR       = doc["r"].as<uint8_t>();
     if (doc.containsKey("g"))          sys.ledG       = doc["g"].as<uint8_t>();
@@ -790,7 +801,6 @@ void moveZoneTo(int idx, float targetDeg) {
     return;
   }
   targetDeg = constrain(targetDeg, zones[idx].closeLimit, zones[idx].openLimit);
-  zones[idx].targetAngle = targetDeg;
 
   if (PROTOTYPE_HBRIDGE) {
     if (!prototypeMotorTimer) {
@@ -798,6 +808,10 @@ void moveZoneTo(int idx, float targetDeg) {
       return;
     }
 
+    // Preserve a duplicate command's timer; otherwise stop and capture position
+    // before calculating a new target or reversing direction.
+    if (zones[idx].moving && abs(zones[idx].targetAngle - targetDeg) < 0.1f) return;
+    if (zones[idx].moving) stopZone(idx);
     const float current = constrain(zones[idx].angleDeg, zones[idx].closeLimit, zones[idx].openLimit);
     const float travel = max(1.0f, zones[idx].openLimit - zones[idx].closeLimit);
     const float distance = abs(targetDeg - current);
@@ -808,25 +822,18 @@ void moveZoneTo(int idx, float targetDeg) {
     }
 
     const int8_t requestedDirection = targetDeg > current ? 1 : -1;
-    if (zones[idx].moving && zones[idx].direction == requestedDirection) {
-      Serial.println("  Duplicate C6 motor command ignored; safety timer was not extended");
-      return;
-    }
-    if (zones[idx].moving) stopZone(idx);
 
-    // Both BTS7960 PWM inputs must be zero before reversing direction.
+    // Both bridge inputs must be inactive before changing direction.
     ledcWriteChannel(BTS7960_RPWM_CHANNEL, 0);
     ledcWriteChannel(BTS7960_LPWM_CHANNEL, 0);
     delay(50);
-    ledcWriteChannel(
-      requestedDirection > 0 ? BTS7960_RPWM_CHANNEL : BTS7960_LPWM_CHANNEL,
-      HC160_PWM_MAX
-    );
+    ledcWriteChannel(requestedDirection > 0 ? BTS7960_RPWM_CHANNEL : BTS7960_LPWM_CHANNEL, HC160_PWM_MAX);
 
     zones[idx].moving = true;
     zones[idx].direction = requestedDirection;
     zones[idx].moveStart = millis();
-    zones[idx].prototypeRunMs = constrain((unsigned long)((distance / travel) * zones[idx].timedTravelMs), (unsigned long)PROTOTYPE_JOG_MS, zones[idx].timedTravelMs);
+    // Small percentage moves must not be stretched into a 1.5-second pulse.
+    zones[idx].prototypeRunMs = constrain((unsigned long)((distance / travel) * zones[idx].timedTravelMs), 20UL, zones[idx].timedTravelMs);
     if (travelCalibrationPending[idx] && requestedDirection > 0 && current <= zones[idx].closeLimit + 1.0f) {
       travelCalibrationStart[idx] = millis();
       travelCalibrationPending[idx] = false;
@@ -844,6 +851,7 @@ void moveZoneTo(int idx, float targetDeg) {
     return;
   }
 
+  zones[idx].targetAngle = targetDeg;
   float current = readFeedbackDeg(idx);
   float diff = targetDeg - current;
 
@@ -930,12 +938,14 @@ void stopZone(int idx) {
   if (PROTOTYPE_HBRIDGE) {
     ledcWriteChannel(BTS7960_RPWM_CHANNEL, 0);
     ledcWriteChannel(BTS7960_LPWM_CHANNEL, 0);
+  } else {
+    digitalWrite(RELAY_EXTEND[idx],  LOW);
+    digitalWrite(RELAY_RETRACT[idx], LOW);
   }
-  digitalWrite(RELAY_EXTEND[idx],  LOW);
-  digitalWrite(RELAY_RETRACT[idx], LOW);
   if (PROTOTYPE_HBRIDGE && prototypeTimerZone == idx) prototypeTimerZone = -1;
   zones[idx].moving = false;
   zones[idx].direction = 0;
+  stateChanged = true;
   Serial.printf("  Zone %d STOPPED\n", idx+1);
 }
 
@@ -954,7 +964,8 @@ float readFeedbackDeg(int idx) {
 
 void applyLED(int zoneIdx) {
   if (PROTOTYPE_HBRIDGE) {
-    const uint8_t pwmVal = sys.ledOn ? map(sys.brightness, 0, 255, 0, HC160_PWM_MAX) : 0;
+    const uint8_t brightnessPwm = sys.ledOn ? sys.brightness : 0;
+    const uint8_t pwmVal = DEMO_LIGHT_ACTIVE_LOW ? DEMO_LIGHT_PWM_MAX - brightnessPwm : brightnessPwm;
     ledcWriteChannel(DEMO_LIGHT_PWM_CHANNEL_1, pwmVal);
     ledcWriteChannel(DEMO_LIGHT_PWM_CHANNEL_2, pwmVal);
     Serial.printf("  Demo lights → %s %d%% (PWM1/PWM2=%d)\n", sys.ledOn ? "ON" : "OFF", sys.brightness, pwmVal);
@@ -1085,7 +1096,7 @@ void runSafetyLogic() {
 // ══════════════════════════════════════════════════════════════
 
 void publishState() {
-  StaticJsonDocument<768> doc;
+  StaticJsonDocument<3072> doc;
   doc["deviceId"]       = DEVICE_ID;
   doc["firmware"]       = FIRMWARE_VERSION;
   doc["status"]         = "online";
@@ -1125,9 +1136,20 @@ void publishState() {
     z["feedbackAvailable"] = MOTOR_FEEDBACK_ENABLED;
     if (MOTOR_FEEDBACK_ENABLED) z["feedback"] = readFeedbackDeg(i);
     else z["feedback"] = nullptr;
+    float position = MOTOR_FEEDBACK_ENABLED ? readFeedbackDeg(i) : zones[i].angleDeg;
+    if (PROTOTYPE_HBRIDGE && zones[i].moving) {
+      const unsigned long elapsed = min(millis() - zones[i].moveStart, zones[i].prototypeRunMs);
+      const float span = max(1.0f, zones[i].openLimit - zones[i].closeLimit);
+      position += zones[i].direction * ((float)elapsed / max(1UL, zones[i].timedTravelMs)) * span;
+      position = zones[i].direction > 0 ? min(position, zones[i].targetAngle) : max(position, zones[i].targetAngle);
+    }
+    z["position"] = constrain(position, zones[i].closeLimit, zones[i].openLimit);
+    z["positionEstimated"] = !MOTOR_FEEDBACK_ENABLED;
+    z["targetAngle"] = zones[i].targetAngle;
+    z["travelMs"] = zones[i].timedTravelMs;
   }
 
-  char buf[768];
+  char buf[3072];
   serializeJson(doc, buf);
   mqtt.publish(TOPIC_STATE.c_str(), buf, true);  // retained=true
   Serial.println("  ↑ State published");
@@ -1260,7 +1282,7 @@ void handleBleCommand(const String& message) {
       const char* point = doc["point"] | "";
       stopZone(zoneIdx);
       if (strcmp(point, "open") == 0) {
-        zones[zoneIdx].openLimit = 85.0f;
+        zones[zoneIdx].openLimit = 160.0f;
         zones[zoneIdx].angleDeg = zones[zoneIdx].openLimit;
         if (travelCalibrationStart[zoneIdx] != 0) {
           const unsigned long measured = millis() - travelCalibrationStart[zoneIdx];
@@ -1291,7 +1313,6 @@ void handleBleCommand(const String& message) {
     }
     if (strcmp(command, "led") == 0) {
       sys.ledOn = doc["on"] | false;
-      if (PROTOTYPE_HBRIDGE && !wallLightStable) sys.ledOn = false;
       sys.brightness = constrain(doc["brightness"] | 153, 0, 255);
       if (doc.containsKey("r")) sys.ledR = constrain(doc["r"].as<int>(), 0, 255);
       if (doc.containsKey("g")) sys.ledG = constrain(doc["g"].as<int>(), 0, 255);
@@ -1487,7 +1508,7 @@ void loadConfig() {
     char key[20];
     snprintf(key, 20, "z%d_en", i);  zones[i].enabled   = prefs.getBool(key, i==0);
     snprintf(key, 20, "z%d_ang", i); zones[i].angleDeg  = prefs.getFloat(key, 0);
-    snprintf(key, 20, "z%d_opl", i); zones[i].openLimit = prefs.getFloat(key, 85);
+    snprintf(key, 20, "z%d_opl", i); zones[i].openLimit = prefs.getFloat(key, 160);
     snprintf(key, 20, "z%d_cll", i); zones[i].closeLimit= prefs.getFloat(key, 0);
     snprintf(key, 20, "z%d_tms", i); zones[i].timedTravelMs = max((unsigned long)PROTOTYPE_JOG_MS, prefs.getULong(key, ACTUATOR_RUNTIME_MS));
     snprintf(key, 20, "z%d_fmn", i); zones[i].feedbackMin= prefs.getInt(key, 200);
@@ -1699,6 +1720,8 @@ void prototypeMotorTimerCallback(TimerHandle_t) {
   if (prototypeTimerZone != idx || !zones[idx].moving) return;
   ledcWriteChannel(BTS7960_RPWM_CHANNEL, 0);
   ledcWriteChannel(BTS7960_LPWM_CHANNEL, 0);
+  zones[idx].angleDeg = zones[idx].targetAngle;
+  zones[idx].isOpen = zones[idx].angleDeg > zones[idx].closeLimit + 1.0f;
   zones[idx].moving = false;
   zones[idx].direction = 0;
   prototypeTimerZone = -1;
@@ -1717,19 +1740,20 @@ void initMotorOutputsSafe() {
     digitalWrite(RELAY_RETRACT[i], LOW);
   }
   if (PROTOTYPE_HBRIDGE) {
-    // BTS7960 RPWM/LPWM inputs start inactive during reset/boot.
+    // Separate motor channels share a timer; lighting uses channels 2/3.
     pinMode(BENCH_LIGHT_PWM_1, OUTPUT);
     pinMode(BENCH_LIGHT_PWM_2, OUTPUT);
-    digitalWrite(BENCH_LIGHT_PWM_1, LOW);
-    digitalWrite(BENCH_LIGHT_PWM_2, LOW);
+    digitalWrite(BENCH_LIGHT_PWM_1, DEMO_LIGHT_ACTIVE_LOW ? HIGH : LOW);
+    digitalWrite(BENCH_LIGHT_PWM_2, DEMO_LIGHT_ACTIVE_LOW ? HIGH : LOW);
     ledcAttachChannel(RELAY_EXTEND[0], HC160_PWM_FREQ, HC160_PWM_RESOLUTION, BTS7960_RPWM_CHANNEL);
     ledcAttachChannel(RELAY_RETRACT[0], HC160_PWM_FREQ, HC160_PWM_RESOLUTION, BTS7960_LPWM_CHANNEL);
-    ledcAttachChannel(BENCH_LIGHT_PWM_1, PWM_FREQ, PWM_RESOLUTION, DEMO_LIGHT_PWM_CHANNEL_1);
-    ledcAttachChannel(BENCH_LIGHT_PWM_2, PWM_FREQ, PWM_RESOLUTION, DEMO_LIGHT_PWM_CHANNEL_2);
     ledcWriteChannel(BTS7960_RPWM_CHANNEL, 0);
     ledcWriteChannel(BTS7960_LPWM_CHANNEL, 0);
-    ledcWriteChannel(DEMO_LIGHT_PWM_CHANNEL_1, 0);
-    ledcWriteChannel(DEMO_LIGHT_PWM_CHANNEL_2, 0);
+    ledcAttachChannel(BENCH_LIGHT_PWM_1, PWM_FREQ, PWM_RESOLUTION, DEMO_LIGHT_PWM_CHANNEL_1);
+    ledcAttachChannel(BENCH_LIGHT_PWM_2, PWM_FREQ, PWM_RESOLUTION, DEMO_LIGHT_PWM_CHANNEL_2);
+    const uint8_t inactiveLightPwm = DEMO_LIGHT_ACTIVE_LOW ? DEMO_LIGHT_PWM_MAX : 0;
+    ledcWriteChannel(DEMO_LIGHT_PWM_CHANNEL_1, inactiveLightPwm);
+    ledcWriteChannel(DEMO_LIGHT_PWM_CHANNEL_2, inactiveLightPwm);
   }
 }
 
@@ -1742,7 +1766,7 @@ void initGPIO() {
     pinMode(PIN_HEATER_RELAY, OUTPUT); digitalWrite(PIN_HEATER_RELAY, HIGH);
   }
   if (FULL_HARDWARE_GPIO_ENABLED && sys.rainSensorEnabled) pinMode(PIN_RAIN_SENSOR, INPUT);
-  pinMode(PIN_STATUS_LED,   OUTPUT);
+  if (PIN_STATUS_LED >= 0) pinMode(PIN_STATUS_LED, OUTPUT);
   if (PROTOTYPE_HBRIDGE) {
     pinMode(WALL_OPEN_PIN, INPUT_PULLUP);
     pinMode(WALL_CLOSE_PIN, INPUT_PULLUP);
@@ -1755,13 +1779,13 @@ void initGPIO() {
     wallLightCandidate = wallLightStable;
     wallCandidateSince = millis();
     sys.ledOn = wallLightStable;
-    Serial.printf("✓ Wall controls enabled: OPEN=D3/GPIO21, CLOSE=D4/GPIO22, LIGHT=D1/GPIO1, active LOW\n");
+    Serial.printf("✓ Wall controls enabled: OPEN=GPIO21, CLOSE=GPIO22, LIGHT=GPIO1, active LOW\n");
   }
   Serial.println("✓ GPIO initialised");
 }
 
 void statusBlinks(int n) {
-  if (!HARDWARE_GPIO_ENABLED) return;
+  if (!HARDWARE_GPIO_ENABLED || PIN_STATUS_LED < 0) return;
   for (int i = 0; i < n; i++) {
     digitalWrite(PIN_STATUS_LED, HIGH); delay(100);
     digitalWrite(PIN_STATUS_LED, LOW);  delay(100);

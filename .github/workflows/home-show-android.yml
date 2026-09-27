@@ -21,8 +21,8 @@ jobs:
           distribution: temurin
           java-version: 21
       - run: npm ci
-      - name: Build web app without credentials
-        run: npm run build
+      - name: Build Home Show demo web app
+        run: npm run build:demo
       - run: npx cap sync android
       - run: chmod +x android/gradlew
       - name: Compile Home Show Android app
