@@ -20,6 +20,11 @@ export interface DeviceZoneState {
   travelMs?: number;
 }
 
+export interface LightPwmCalibration {
+  offDuty: number;
+  fullDuty: number;
+}
+
 export interface DeviceState {
   connection: DeviceConnectionStatus;
   connectionError?: string;
@@ -42,17 +47,18 @@ export interface DeviceState {
   zones?: DeviceZoneState[];
   rain?: boolean;
   wind?: number;
+  lightPwmCalibration?: LightPwmCalibration[];
 }
 
 export type DeviceCommand =
   | { cmd: "louver"; zone?: number; open?: boolean; angle?: number }
   | { cmd: "led"; zone?: number; on?: boolean; brightness?: number; r?: number; g?: number; b?: number }
   | { cmd: "heater"; on?: boolean; target?: number; power?: number }
-  | { cmd: "scene"; sceneId: string }
+  | { cmd: "scene"; sceneId: string; angle?: number; lightsOn?: boolean; brightness?: number; heaterOn?: boolean; heaterTarget?: number; weather?: boolean }
   | { cmd: "autoClose"; enabled: boolean }
   | { cmd: "zonesLocked"; locked: boolean }
   | { cmd: "stop"; zone?: number }
-  | { cmd: "schedule"; action: "set" | "clear"; id: number; on?: boolean; hour?: number; minute?: number; daysMask?: number; sceneId?: string }
+  | { cmd: "schedule"; action: "set" | "clear"; id: number; on?: boolean; hour?: number; minute?: number; daysMask?: number; sceneId?: string; angle?: number; lightsOn?: boolean; brightness?: number; heaterOn?: boolean; heaterTarget?: number; weather?: boolean }
   | { cmd: "ping" };
 
 export type DeviceStateListener = (state: DeviceState) => void;

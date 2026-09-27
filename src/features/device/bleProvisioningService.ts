@@ -27,6 +27,7 @@ export type BleProvisioningMessage = {
   deviceId?: string;
   commissioned?: boolean;
   hardwareMode?: "full" | "prototype-hbridge" | "network-only";
+  lightPwmCalibration?: { offDuty: number; fullDuty: number }[];
 };
 
 export type BleProvisioningState = {

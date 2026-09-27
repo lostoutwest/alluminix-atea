@@ -78,13 +78,13 @@ const SCENES = [
 ];
 const SCENE_SETTINGS_KEY = "atea.sceneSettings";
 const defaultSceneSettings = sc => ({
-  entertain:{angle:75,heaterOn:false,heaterTemp:22,lightsOn:true,brightness:65,rgbOn:false,rgbLevel:35,weather:true,musicOn:true,volume:55},
-  shade:{angle:15,heaterOn:false,heaterTemp:22,lightsOn:true,brightness:30,rgbOn:false,rgbLevel:20,weather:true,musicOn:false,volume:45},
-  evening:{angle:50,heaterOn:true,heaterTemp:22,lightsOn:true,brightness:45,rgbOn:false,rgbLevel:25,weather:true,musicOn:true,volume:45},
-  storm:{angle:0,heaterOn:false,heaterTemp:20,lightsOn:false,brightness:0,rgbOn:false,rgbLevel:0,weather:true,musicOn:false,volume:0},
-  sunrise:{angle:85,heaterOn:false,heaterTemp:20,lightsOn:true,brightness:90,rgbOn:false,rgbLevel:25,weather:true,musicOn:true,volume:30},
-  open:{angle:85,heaterOn:false,heaterTemp:22,lightsOn:false,brightness:0,rgbOn:false,rgbLevel:0,weather:true,musicOn:false,volume:0},
-}[sc.id]||{angle:sc.angle,heaterOn:sc.heaterOn,heaterTemp:22,lightsOn:sc.bri>0,brightness:sc.bri,rgbOn:false,rgbLevel:sc.bri,weather:true,musicOn:false,volume:68});
+  entertain:{name:sc.name,angle:75,heaterOn:false,heaterTemp:22,lightsOn:true,brightness:65,rgbOn:false,rgbLevel:35,weather:true,musicOn:true,volume:55},
+  shade:{name:sc.name,angle:15,heaterOn:false,heaterTemp:22,lightsOn:true,brightness:30,rgbOn:false,rgbLevel:20,weather:true,musicOn:false,volume:45},
+  evening:{name:sc.name,angle:50,heaterOn:true,heaterTemp:22,lightsOn:true,brightness:45,rgbOn:false,rgbLevel:25,weather:true,musicOn:true,volume:45},
+  storm:{name:sc.name,angle:0,heaterOn:false,heaterTemp:20,lightsOn:false,brightness:0,rgbOn:false,rgbLevel:0,weather:true,musicOn:false,volume:0},
+  sunrise:{name:sc.name,angle:85,heaterOn:false,heaterTemp:20,lightsOn:true,brightness:90,rgbOn:false,rgbLevel:25,weather:true,musicOn:true,volume:30},
+  open:{name:sc.name,angle:85,heaterOn:false,heaterTemp:22,lightsOn:false,brightness:0,rgbOn:false,rgbLevel:0,weather:true,musicOn:false,volume:0},
+}[sc.id]||{name:sc.name,angle:sc.angle,heaterOn:sc.heaterOn,heaterTemp:22,lightsOn:sc.bri>0,brightness:sc.bri,rgbOn:false,rgbLevel:sc.bri,weather:true,musicOn:false,volume:68});
 const loadSceneSettings = () => {
   try { const saved=JSON.parse(localStorage.getItem(SCENE_SETTINGS_KEY)||"null"); return Object.fromEntries(SCENES.map(sc=>[sc.id,{...defaultSceneSettings(sc),...(saved?.[sc.id]||{})}])); }
   catch { return Object.fromEntries(SCENES.map(sc=>[sc.id,defaultSceneSettings(sc)])); }
@@ -476,14 +476,22 @@ function HomeownerApp({tenant, userName, onLogout, onInstaller, initialShowcase=
     void mqttDeviceService.send(command).catch((error)=>notify(error.message));
   },[notify]);
 
-  const syncSchedules=useCallback((items)=>{
-    for(let id=1;id<=8;id++)sendDeviceCommand({cmd:"schedule",action:"clear",id});
-    items.slice(0,8).forEach((item,index)=>{
-      const [hour,minute]=String(item.time||"00:00").split(":").map(Number);
-      const daysMask=(item.days||[]).reduce((mask,day)=>mask|(1<<day),0);
-      sendDeviceCommand({cmd:"schedule",action:"set",id:index+1,on:Boolean(item.on),hour,minute,daysMask,sceneId:item.sceneId||"sunrise"});
-    });
-  },[sendDeviceCommand]);
+  const syncSchedules=useCallback(async(items)=>{
+    try{
+      for(let id=1;id<=8;id++)await mqttDeviceService.send({cmd:"schedule",action:"clear",id});
+      for(const [index,item] of items.slice(0,8).entries()){
+        const [hour,minute]=String(item.time||"00:00").split(":").map(Number);
+        const daysMask=(item.days||[]).reduce((mask,day)=>mask|(1<<day),0);
+        const sceneDefinition=SCENES.find(scene=>scene.id===item.sceneId)||SCENES[0];
+        const scene={...defaultSceneSettings(sceneDefinition),...(sceneSettings[sceneDefinition.id]||{})};
+        await mqttDeviceService.send({
+          cmd:"schedule",action:"set",id:index+1,on:Boolean(item.on),hour,minute,daysMask,sceneId:sceneDefinition.id,
+          angle:scene.angle,lightsOn:scene.lightsOn,brightness:Math.round((scene.lightsOn?scene.brightness:0)*2.55),
+          heaterOn:scene.heaterOn,heaterTarget:scene.heaterTemp,weather:scene.weather,
+        });
+      }
+    }catch(error){notify(error instanceof Error?error.message:"Could not sync schedules to the controller");}
+  },[notify,sceneSettings]);
 
   const retryDevice=useCallback(async()=>{
     try{
@@ -573,7 +581,12 @@ function HomeownerApp({tenant, userName, onLogout, onInstaller, initialShowcase=
       sendDeviceCommand({cmd:"zonesLocked",locked:false});
   },[availableZones.length,deviceState.connection,deviceState.zonesLocked,sendDeviceCommand]);
   const setWeatherResponse=(next)=>{setWA(next);sendDeviceCommand({cmd:"autoClose",enabled:next});};
-  const applyScene=(sc)=>{if(deviceState.hardwareMode==="prototype-hbridge"&&sc.angle>1&&sc.angle<84){notify("Intermediate scene angles require production position feedback");return;}animateTo(sc.angle,false);setBri(sc.lightsOn?sc.brightness:0);setLedOn(sc.lightsOn);setHOn(sc.heaterOn);setHTemp(sc.heaterTemp);setWA(sc.weather);setPlaying(sc.musicOn);setVol(sc.volume);setAS(sc.id);sendDeviceCommand({cmd:"scene",sceneId:sc.id});sendDeviceCommand({cmd:"led",zone:locked?undefined:zone+1,on:sc.lightsOn,brightness:Math.round((sc.lightsOn?sc.brightness:0)*2.55)});sendDeviceCommand({cmd:"heater",on:sc.heaterOn,target:sc.heaterTemp});sendDeviceCommand({cmd:"autoClose",enabled:sc.weather});notify(`${sc.name} activated`);};
+  const applyScene=(sc)=>{
+    const brightnessValue=Math.round((sc.lightsOn?sc.brightness:0)*2.55);
+    setAS(sc.id);setBri(sc.lightsOn?sc.brightness:0);setLedOn(sc.lightsOn);setHOn(sc.heaterOn);setHTemp(sc.heaterTemp);setWA(sc.weather);setPlaying(sc.musicOn);setVol(sc.volume);
+    sendDeviceCommand({cmd:"scene",sceneId:sc.id,angle:sc.angle,lightsOn:sc.lightsOn,brightness:brightnessValue,heaterOn:sc.heaterOn,heaterTarget:sc.heaterTemp,weather:sc.weather});
+    notify(`${sc.name} activated`);
+  };
 
   const saveSceneSettings=next=>setSceneSettings(current=>{const value=typeof next==="function"?next(current):next;try{localStorage.setItem(SCENE_SETTINGS_KEY,JSON.stringify(value));}catch{}return value;});
 
@@ -715,8 +728,8 @@ function HomeownerApp({tenant, userName, onLogout, onInstaller, initialShowcase=
         ledColor={ledColor} previewLedColor={setLedColor} setLedColor={setLedColour} heaterOn={heaterOn} setHOn={setHeating}
         heaterTemp={heaterTemp} setHTemp={setHeaterTarget} weather={liveWeather} playing={playing} track={track}
         onOpenMusic={()=>setMusicOpen(true)} svc={svc}/>}
-      {screen==="scenes"&&<ScenesScreen scenes={customScenes} activeScene={activeScene} applyScene={applyScene} weatherAuto={weatherAuto} setWA={setWeatherResponse} sunriseMode={sunriseMode} setSunrise={setSunrise} notify={notify}/>}
-      {screen==="schedule"&&<ScheduleScreen schedules={schedules} setSched={setSched} notify={notify} onSync={syncSchedules}/>}
+      {screen==="scenes"&&<ScenesScreen scenes={customScenes} activeScene={activeScene} applyScene={applyScene} onSaveScene={saveSceneSettings} weatherAuto={weatherAuto} setWA={setWeatherResponse} sunriseMode={sunriseMode} setSunrise={setSunrise} notify={notify}/>}
+      {screen==="schedule"&&<ScheduleScreen schedules={schedules} setSched={setSched} notify={notify} scenes={customScenes} deviceOnline={deviceState.connection==="online"}/>}
       {screen==="settings"&&<SettingsScreen zones={availableZones} angle={angle} locked={locked} setLocked={setZonesLocked} weatherAuto={weatherAuto} setWA={setWeatherResponse} sunriseMode={sunriseMode} setSunrise={setSunrise} tenant={tenant} onLogout={onLogout} onInstaller={onInstaller} deviceState={deviceState} scenes={customScenes} onSaveScene={saveSceneSettings}/>}
 
       {/* Bottom nav */}
@@ -1100,26 +1113,46 @@ function MusicSheet({onClose,playing,setPlaying,track,svcId,setSvcId,volume,setV
 // ═══════════════════════════════════════════════════════════
 //  SCENES
 // ═══════════════════════════════════════════════════════════
-function ScenesScreen({scenes,activeScene,applyScene,weatherAuto,setWA,sunriseMode,setSunrise,notify}){
+function ScenesScreen({scenes,activeScene,applyScene,onSaveScene,weatherAuto,setWA,sunriseMode,setSunrise,notify}){
+  const [editingSceneId,setEditingSceneId]=useState(null);
+  const editingScene=scenes.find(scene=>scene.id===editingSceneId);
+  const edit=patch=>onSaveScene(current=>({...current,[editingScene.id]:{...current[editingScene.id],...patch}}));
   return(
     <div style={{paddingBottom:100}}>
       <ScrHeader title="Scenes"/>
       <div style={{padding:"6px 24px 0"}}>
-        <p style={{fontSize:12,color:C.textDim,fontWeight:400,letterSpacing:0.15,lineHeight:1.7,marginBottom:22}}>Curated environments for every moment.</p>
+        <p style={{fontSize:12,color:C.textDim,fontWeight:400,letterSpacing:0.15,lineHeight:1.7,marginBottom:22}}>Choose a scene to apply it, or edit its settings.</p>
         <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10}}>
           {scenes.map(sc=>{
             const active=activeScene===sc.id;
             return(
-              <button key={sc.id} onClick={()=>applyScene(sc)} style={{background:active?C.surface2:C.surface,border:`1px solid ${active?C.bronzeDim:C.border}`,borderRadius:20,padding:"22px 18px",cursor:"pointer",textAlign:"left",boxShadow:active?"0 4px 24px rgba(0,0,0,0.4)":"none",transition:"all 0.3s cubic-bezier(.4,0,.2,1)",transform:active?"scale(1.02)":"scale(1)",position:"relative",overflow:"hidden",fontFamily:"inherit"}}>
+              <article key={sc.id} style={{background:active?C.surface2:C.surface,border:`1px solid ${active?C.bronzeDim:C.border}`,borderRadius:12,padding:12,boxShadow:active?"0 4px 24px rgba(0,0,0,0.4)":"none",position:"relative",overflow:"hidden"}}>
                 {active&&<div style={{position:"absolute",top:0,left:0,right:0,height:1.5,background:`linear-gradient(90deg,${C.bronzeDim},${C.bronze})`}}/>}
                 <div style={{marginBottom:14}}><SceneIcon scene={sc} size={27} color={active?C.bronze:C.stone}/></div>
                 <div style={{fontSize:13,fontWeight:400,color:active?C.text:"#8a8078",marginBottom:4,letterSpacing:0.15}}>{sc.name}</div>
                 <div style={{fontSize:10,color:C.textDim,lineHeight:1.5,fontWeight:400}}>{sc.desc}</div>
                 {active&&<div style={{position:"absolute",top:14,right:14,width:5,height:5,borderRadius:"50%",background:C.bronze}}/>}
-              </button>
+                <div style={{display:"flex",gap:7,marginTop:12}}>
+                  <button type="button" onClick={()=>applyScene(sc)} style={{flex:1,minHeight:38,background:active?"#c4a87a":"#222120",border:`1px solid ${active?"#c4a87a":C.border2}`,borderRadius:8,color:active?"#111":C.textMid,fontSize:10,fontFamily:"inherit",cursor:"pointer"}}>{active?"Active":"Apply"}</button>
+                  <button type="button" onClick={()=>setEditingSceneId(sc.id)} aria-label={`Edit ${sc.name}`} style={{minWidth:44,minHeight:38,background:"transparent",border:`1px solid ${C.border2}`,borderRadius:8,color:C.textMid,fontSize:10,fontFamily:"inherit",cursor:"pointer"}}>Edit</button>
+                </div>
+              </article>
             );
           })}
         </div>
+        {editingScene&&<section aria-label={`${editingScene.name} scene settings`} style={{marginTop:18,background:C.surface,border:`1px solid ${C.bronzeDim}`,borderRadius:10,padding:16}}>
+          <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:12,marginBottom:12}}><strong style={{fontSize:14,color:C.text}}>Edit scene</strong><button type="button" onClick={()=>setEditingSceneId(null)} aria-label="Close scene editor" style={{minWidth:40,minHeight:36,border:`1px solid ${C.border2}`,borderRadius:8,background:"transparent",color:C.textMid}}>Close</button></div>
+          <label style={{display:"block",fontSize:10,color:C.textDim,marginBottom:12}}>Scene name<input value={editingScene.name} onChange={event=>edit({name:event.target.value})} style={{...iSty,marginTop:6}}/></label>
+          <ISli label="Roof position" value={editingScene.angle} min={0} max={85} onChange={value=>edit({angle:value})} color={C.bronze} unit="°"/>
+          <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",padding:"10px 0",borderTop:`1px solid ${C.border}`}}><span style={{fontSize:12,color:C.text}}>Lights</span><LuxTog label="Scene lights" on={editingScene.lightsOn} onToggle={()=>edit({lightsOn:!editingScene.lightsOn})}/></div>
+          {editingScene.lightsOn&&<ISli label="Brightness" value={editingScene.brightness} min={0} max={100} onChange={value=>edit({brightness:value})} color={C.bronze} unit="%"/>}
+          <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",padding:"10px 0",borderTop:`1px solid ${C.border}`}}><span style={{fontSize:12,color:C.text}}>Heater</span><LuxTog label="Scene heater" on={editingScene.heaterOn} onToggle={()=>edit({heaterOn:!editingScene.heaterOn})}/></div>
+          {editingScene.heaterOn&&<ISli label="Heater temperature" value={editingScene.heaterTemp} min={5} max={35} onChange={value=>edit({heaterTemp:value})} color="#f97316" unit="°C"/>}
+          <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",padding:"10px 0",borderTop:`1px solid ${C.border}`}}><span style={{fontSize:12,color:C.text}}>Weather protection</span><LuxTog label="Scene weather protection" on={editingScene.weather} onToggle={()=>edit({weather:!editingScene.weather})}/></div>
+          <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",padding:"10px 0",borderTop:`1px solid ${C.border}`}}><span style={{fontSize:12,color:C.text}}>Music</span><LuxTog label="Scene music" on={editingScene.musicOn} onToggle={()=>edit({musicOn:!editingScene.musicOn})}/></div>
+          {editingScene.musicOn&&<ISli label="Music volume" value={editingScene.volume} min={0} max={100} onChange={value=>edit({volume:value})} color="#38bdf8" unit="%"/>}
+          <div style={{fontSize:10,color:"#4ade80",marginTop:8}}>Scene changes save automatically.</div>
+        </section>}
         <div style={{marginTop:28,paddingTop:22,borderTop:`1px solid ${C.border}`}}>
           <div style={{fontSize:9,letterSpacing:0.5,color:C.textDim,marginBottom:14}}>AUTOMATION</div>
           <SR label="Weather response" desc="Auto-close rain · Wind relief"><LuxTog on={weatherAuto} onToggle={()=>setWA(!weatherAuto)}/></SR>
@@ -1133,42 +1166,67 @@ function ScenesScreen({scenes,activeScene,applyScene,weatherAuto,setWA,sunriseMo
 // ═══════════════════════════════════════════════════════════
 //  SCHEDULE
 // ═══════════════════════════════════════════════════════════
-function ScheduleScreen({schedules,setSched,notify,onSync}){
-  const updateSchedules=updater=>setSched(current=>{const next=typeof updater==="function"?updater(current):updater;try{localStorage.setItem("atea.schedules",JSON.stringify(next));}catch{}onSync?.(next);return next;});
-  const addRoutine=()=>{
-    const name=window.prompt("Routine name", "New routine");
-    if(!name?.trim())return;
-    const time=window.prompt("Time (24-hour format)", "07:00");
-    if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(time||"")){notify("Use a time such as 07:00");return;}
-    updateSchedules(current=>[...current,{id:Date.now(),name:name.trim(),time,days:[0,1,2,3,4,5,6],sceneId:"sunrise",on:true}]);
-    notify("Routine added");
+function ScheduleScreen({schedules,setSched,notify,scenes,deviceOnline}){
+  const [draft,setDraft]=useState(null);
+  const updateSchedules=updater=>{
+    const next=typeof updater==="function"?updater(schedules):updater;
+    setSched(next);
+    try{localStorage.setItem("atea.schedules",JSON.stringify(next));}catch{}
+    notify(deviceOnline?"Schedule saved; syncing to controller":"Schedule saved here; it will sync when the controller is online");
   };
+  const beginNew=()=>{
+    if(schedules.length>=8){notify("The controller supports up to 8 routines");return;}
+    setDraft({id:Date.now(),name:`Routine ${schedules.length+1}`,time:"07:00",days:[1,2,3,4,5],sceneId:scenes[0]?.id||"sunrise",on:true,isNew:true});
+  };
+  const saveDraft=()=>{
+    if(!draft.name.trim()){notify("Enter a routine name");return;}
+    if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(draft.time)){notify("Choose a valid time");return;}
+    if(draft.on&&!draft.days.length){notify("Choose at least one day for an enabled routine");return;}
+    if(!scenes.some(scene=>scene.id===draft.sceneId)){notify("Choose a valid scene");return;}
+    const saved={...draft,name:draft.name.trim(),days:[...draft.days].sort((a,b)=>a-b)};
+    delete saved.isNew;
+    updateSchedules(current=>draft.isNew?[...current,saved]:current.map(item=>item.id===draft.id?saved:item));
+    setDraft(null);
+  };
+  const removeDraft=()=>{
+    updateSchedules(current=>current.filter(item=>item.id!==draft.id));
+    setDraft(null);
+  };
+  const toggleDraftDay=index=>setDraft(current=>({...current,days:current.days.includes(index)?current.days.filter(day=>day!==index):[...current.days,index]}));
   return(
     <div style={{paddingBottom:100}}>
       <ScrHeader title="Schedule"/>
       <div style={{padding:"6px 24px 0"}}>
-        <p style={{fontSize:12,color:C.textDim,fontWeight:400,letterSpacing:0.15,lineHeight:1.7,marginBottom:22}}>Automated routines for your outdoor space. Saved to the controller so they run when your phone is away.</p>
+        <p style={{fontSize:12,color:C.textDim,fontWeight:400,letterSpacing:0.15,lineHeight:1.7,marginBottom:12}}>Choose the time, repeat days, and scene for each controller routine.</p>
+        <div role="status" style={{fontSize:10,color:deviceOnline?"#4ade80":"#fbbf24",marginBottom:18}}>{deviceOnline?"Controller online · saved routines sync automatically":"Controller offline · changes are saved on this phone and will sync when it reconnects"}</div>
         {schedules.map(sc=>{
-          const scene=SCENES.find(x=>x.id===sc.sceneId);
+          const scene=scenes.find(item=>item.id===sc.sceneId);
           return(
-            <div key={sc.id} style={{background:C.surface,border:`1px solid ${C.border}`,borderRadius:20,padding:"20px",marginBottom:10,opacity:sc.on?1:0.45,transition:"opacity 0.3s"}}>
-              <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start"}}>
-                <div>
-                  <div style={{fontSize:32,fontWeight:400,color:C.text,letterSpacing:-1,lineHeight:1}}>{sc.time}</div>
-                  <div style={{fontSize:11,color:C.textDim,marginTop:5,fontWeight:400}}>{sc.name}</div>
-                  <div style={{display:"flex",gap:4,marginTop:12}}>
-                    {DAYS.map((d,i)=><button key={i} onClick={()=>updateSchedules(current=>current.map(item=>item.id===sc.id?{...item,days:item.days.includes(i)?item.days.filter(day=>day!==i):[...item.days,i]}:item))} style={{width:22,height:22,borderRadius:"50%",display:"flex",alignItems:"center",justifyContent:"center",fontSize:8,background:sc.days.includes(i)?C.bronzeDim:C.surface2,color:sc.days.includes(i)?C.bg:C.textDim,border:0,cursor:"pointer",fontFamily:"inherit"}}>{d}</button>)}
-                  </div>
+            <div key={sc.id} style={{background:C.surface,border:`1px solid ${C.border}`,borderRadius:10,padding:16,marginBottom:10,opacity:sc.on?1:0.62}}>
+              <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",gap:12}}>
+                <div style={{minWidth:0}}>
+                  <div style={{fontSize:28,fontWeight:400,color:C.text,lineHeight:1}}>{sc.time}</div>
+                  <div style={{fontSize:12,color:C.textDim,marginTop:5}}>{sc.name}</div>
+                  <div style={{fontSize:10,color:C.bronze,marginTop:7}}>{scene?.name||"Unknown scene"} · {sc.days.map(day=>DAYS[day]).join(" ")||"No repeat days"}</div>
                 </div>
-                <div style={{display:"flex",flexDirection:"column",alignItems:"flex-end",gap:12}}>
-                  <LuxTog on={sc.on} onToggle={()=>updateSchedules(current=>current.map(x=>x.id===sc.id?{...x,on:!x.on}:x))}/>
-                  <div style={{fontSize:10,color:C.bronzeDim,background:C.surface2,padding:"5px 10px",borderRadius:20,border:`1px solid ${C.border2}`,display:"flex",alignItems:"center",gap:5}}><SceneIcon scene={scene} size={15} color={C.bronzeDim}/>{scene?.name}</div>
+                <div style={{display:"flex",alignItems:"center",gap:8}}>
+                  <LuxTog label={`Enable ${sc.name}`} on={sc.on} onToggle={()=>updateSchedules(current=>current.map(item=>item.id===sc.id?{...item,on:!item.on}:item))}/>
+                  <button type="button" onClick={()=>setDraft({...sc,days:[...sc.days],isNew:false})} aria-label={`Edit ${sc.name}`} style={{minWidth:48,minHeight:38,background:"transparent",border:`1px solid ${C.border2}`,borderRadius:8,color:C.textMid,fontSize:10,fontFamily:"inherit"}}>Edit</button>
                 </div>
               </div>
             </div>
           );
         })}
-        <button onClick={addRoutine} style={{padding:"16px",background:"transparent",border:`1px dashed ${C.border2}`,borderRadius:18,color:C.textDim,fontSize:11,cursor:"pointer",letterSpacing:0.5,fontFamily:"inherit",fontWeight:400,width:"100%",marginTop:4}}>+ Add routine</button>
+        {draft&&<section aria-label="Routine editor" style={{marginTop:14,background:C.surface,border:`1px solid ${C.bronzeDim}`,borderRadius:10,padding:16}}>
+          <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:14}}><strong style={{fontSize:14,color:C.text}}>{draft.isNew?"New routine":"Edit routine"}</strong><LuxTog label="Routine enabled" on={draft.on} onToggle={()=>setDraft(current=>({...current,on:!current.on}))}/></div>
+          <label style={{display:"block",fontSize:10,color:C.textDim,marginBottom:12}}>Routine name<input value={draft.name} onChange={event=>setDraft(current=>({...current,name:event.target.value}))} style={{...iSty,marginTop:6}}/></label>
+          <label style={{display:"block",fontSize:10,color:C.textDim,marginBottom:12}}>Time<input type="time" value={draft.time} onChange={event=>setDraft(current=>({...current,time:event.target.value}))} style={{...iSty,marginTop:6}}/></label>
+          <label style={{display:"block",fontSize:10,color:C.textDim,marginBottom:7}}>Scene<select value={draft.sceneId} onChange={event=>setDraft(current=>({...current,sceneId:event.target.value}))} style={iSty}>{scenes.map(scene=><option key={scene.id} value={scene.id}>{scene.name}</option>)}</select></label>
+          <div style={{fontSize:10,color:C.textDim,margin:"12px 0 8px"}}>Repeat days</div>
+          <div style={{display:"grid",gridTemplateColumns:"repeat(7,1fr)",gap:5,marginBottom:16}}>{DAYS.map((day,index)=><button key={index} type="button" aria-pressed={draft.days.includes(index)} onClick={()=>toggleDraftDay(index)} style={{minHeight:36,border:`1px solid ${draft.days.includes(index)?C.bronzeDim:C.border2}`,borderRadius:8,background:draft.days.includes(index)?"#c4a87a22":C.surface2,color:draft.days.includes(index)?C.bronze:C.textDim,fontSize:10,fontFamily:"inherit"}}>{day}</button>)}</div>
+          <div style={{display:"flex",gap:8}}><button type="button" onClick={saveDraft} style={{flex:1,minHeight:42,background:C.bronze,color:C.bg,border:0,borderRadius:8,fontSize:11,fontFamily:"inherit"}}>Save routine</button><button type="button" onClick={()=>setDraft(null)} style={{minWidth:76,minHeight:42,background:"transparent",color:C.textMid,border:`1px solid ${C.border2}`,borderRadius:8,fontSize:10,fontFamily:"inherit"}}>Cancel</button>{!draft.isNew&&<button type="button" onClick={removeDraft} style={{minWidth:76,minHeight:42,background:"#5b1717",color:"#fff1f2",border:"1px solid #f87171",borderRadius:8,fontSize:10,fontFamily:"inherit"}}>Delete</button>}</div>
+        </section>}
+        {!draft&&<button type="button" disabled={schedules.length>=8} onClick={beginNew} style={{padding:16,background:"transparent",border:`1px dashed ${C.border2}`,borderRadius:8,color:schedules.length>=8?C.textDim:C.textMid,fontSize:11,cursor:schedules.length>=8?"not-allowed":"pointer",fontFamily:"inherit",width:"100%",marginTop:4,opacity:schedules.length>=8?.5:1}}>Add routine · {schedules.length}/8</button>}
       </div>
     </div>
   );
@@ -1245,13 +1303,30 @@ function InstallerApp({onBack}) {
   const [provisioningBusy,setProvisioningBusy]=useState(false);
   const [calibration,setCalibration]=useState({});
   const [lightTestOn,setLightTestOn]=useState(false);
+  const [lightPwmCalibration,setLightPwmCalibration]=useState([
+    {offDuty:255,fullDuty:0},
+    {offDuty:255,fullDuty:0},
+  ]);
   const [toast,setToast]=useState(null);
   const [deviceState,setDeviceState]=useState({connection:"unconfigured"});
   const [bleState,setBleState]=useState({status:"idle"});
   const [rememberedDevice,setRememberedDevice]=useState(()=>bleProvisioningService.getRememberedDevice());
   const notify=useCallback((m)=>{setToast(m);setTimeout(()=>setToast(null),2800);},[]);
-  useEffect(()=>mqttDeviceService.subscribe(setDeviceState),[]);
+  useEffect(()=>{
+    const unsubscribe=mqttDeviceService.subscribe(setDeviceState);
+    void mqttDeviceService.connect().catch(()=>{});
+    return unsubscribe;
+  },[]);
   useEffect(()=>bleProvisioningService.subscribe(setBleState),[]);
+  useEffect(()=>{
+    const stored=bleState.lastMessage?.lightPwmCalibration||deviceState.lightPwmCalibration;
+    if(Array.isArray(stored)&&stored.length>=2){
+      setLightPwmCalibration(stored.slice(0,2).map(item=>({
+        offDuty:Math.max(0,Math.min(255,Math.round(item.offDuty))),
+        fullDuty:Math.max(0,Math.min(255,Math.round(item.fullDuty))),
+      })));
+    }
+  },[bleState.lastMessage?.lightPwmCalibration,deviceState.lightPwmCalibration]);
   const connectInstaller=async(deviceId)=>{
     setProvisioningBusy(true);
     try {
@@ -1291,6 +1366,23 @@ function InstallerApp({onBack}) {
   const wifiOk=deviceState.connection==="online";
   const hardwareMode=bleState.lastMessage?.hardwareMode||deviceState.hardwareMode;
   const c6HBridge=hardwareMode==="prototype-hbridge";
+  const uptimeLabel=typeof deviceState.uptime==="number"
+    ? `${Math.floor(deviceState.uptime/3600)}h ${Math.floor((deviceState.uptime%3600)/60)}m`
+    : "Not reported";
+  const diagnosticRows=[
+    {l:"Connection",v:deviceState.connectionError||deviceState.connection,c:wifiOk?"#22c55e":deviceState.connection==="error"?"#f87171":C.textMid},
+    {l:"Device",v:deviceState.deviceId||bleState.lastMessage?.deviceId||"Not reported"},
+    {l:"Firmware",v:deviceState.firmware||"Not reported"},
+    {l:"Hardware",v:hardwareMode||"Not reported"},
+    {l:"Wi-Fi signal",v:typeof deviceState.rssi==="number"?`${deviceState.rssi} dBm`:"Not reported"},
+    {l:"Uptime",v:uptimeLabel},
+    ...(deviceState.zones||[]).map(zone=>{
+      const position=roofPosition(zone);
+      const motion=zone.moving?zone.direction>0?"Opening":zone.direction<0?"Closing":"Moving":"Stopped";
+      const positionText=position?`${Math.round(position.angle/160*100)}%${position.estimated?" estimated":""}`:"Position unavailable";
+      return {l:`Zone ${zone.index}`,v:zone.enabled?`${motion} · ${positionText} · travel ${Math.round((zone.travelMs||0)/1000)}s`:"Disabled"};
+    }),
+  ];
   useEffect(()=>{
     if(c6HBridge)setZones(current=>current.map((zone,index)=>index===0?zone:{...zone,on:false}));
   },[c6HBridge]);
@@ -1304,6 +1396,26 @@ function InstallerApp({onBack}) {
   const STEPS=["Connect","Zones","Safety","Travel Test","WiFi","Signoff"];
   const canNext=()=>{if(step===0)return bleConnected;if(step===4)return wifiOk;return true;};
   const enabled=zones.filter(z=>z.on);
+  const stopCommissioningMotion=()=>{
+    const zoneNumbers=zones.flatMap((zone,index)=>zone.on?[index+1]:[]);
+    if(!zoneNumbers.length){notify("No enabled roof zones");return;}
+    zoneNumbers.forEach(zone=>sendInstallerCommand({cmd:"stop",zone}));
+    notify("STOP sent to all enabled zones");
+  };
+  const updateLightPwmCalibration=(index,field,value)=>setLightPwmCalibration(current=>current.map((item,i)=>i===index?{...item,[field]:value}:item));
+  const setLightPwmPolarity=(index,activeLow)=>setLightPwmCalibration(current=>current.map((item,i)=>{
+    if(i!==index)return item;
+    const high=Math.max(item.offDuty,item.fullDuty);
+    const low=Math.min(item.offDuty,item.fullDuty);
+    return activeLow?{offDuty:high,fullDuty:low}:{offDuty:low,fullDuty:high};
+  }));
+  const saveLightPwmCalibration=index=>{
+    const calibration=lightPwmCalibration[index];
+    if(!bleConnected){notify("Connect to the control box over Bluetooth to save lighting calibration");return;}
+    if(Math.abs(calibration.offDuty-calibration.fullDuty)<8){notify("Off and full brightness need at least 8 PWM steps apart");return;}
+    sendInstallerCommand({cmd:"lightCalibration",output:index+1,...calibration});
+    notify(`LED output ${index+1} calibration saved`);
+  };
   const setCalibrationPoint=async(index,point)=>{
     try{
       await bleProvisioningService.sendInstallerTest({cmd:"calibrate",zone:index+1,point});
@@ -1411,6 +1523,9 @@ function InstallerApp({onBack}) {
               <InfoCard rows={[{l:"Device",v:bleState.lastMessage?.deviceId||bleState.device?.name||"ATEA ESP32",c:"#c4a87a"},{l:"Transport",v:"Encrypted Bluetooth LE",c:"#0ea5e9"},{l:"Hardware",v:hardwareMode==="prototype-hbridge"?"HC-160A controller":hardwareMode==="full"?"Full roof I/O":"Network-only safe mode",c:hardwareMode==="network-only"?"#f59e0b":"#22c55e"}]}/>
               <button onClick={changeInstallerDevice} disabled={provisioningBusy} className="atea-installer-secondary-action">Change control box</button>
             </>}
+            <div style={{marginTop:16}}>
+              <InfoCard title="Live controller diagnostics" color={wifiOk?"#22c55e":"#c4a87a"} rows={diagnosticRows}/>
+            </div>
           </div>
         )}
         {/* Step 1 - Zones */}
@@ -1482,6 +1597,19 @@ function InstallerApp({onBack}) {
               <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"12px 0",borderTop:`1px solid ${C.border}`}}><div><div style={{color:C.text,fontSize:13}}>Warm white</div><div style={{color:C.textDim,fontSize:10,marginTop:2}}>Single-channel dimmable PWM</div></div><LuxTog label="Warm white lighting" on={warmWhiteOn} onToggle={()=>setWarmWhiteOn(value=>!value)}/></div>
               <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"12px 0 0",borderTop:`1px solid ${C.border}`}}><div><div style={{color:C.text,fontSize:13}}>RGB colour</div><div style={{color:C.textDim,fontSize:10,marginTop:2}}>Three-channel colour lighting</div></div><LuxTog label="RGB lighting" on={rgbOn} onToggle={()=>setRgbOn(value=>!value)}/></div>
             </div>
+            {c6HBridge&&<div style={{background:"#1a1917",border:"1px solid #c4a87a33",borderRadius:14,padding:"14px 16px",marginTop:10}}>
+              <IH title="LED PWM Calibration" sub="Set polarity and PWM endpoints independently for each output"/>
+              {lightPwmCalibration.map((item,index)=><div key={index} style={{padding:"12px 0",borderTop:index?`1px solid ${C.border}`:"none"}}>
+                <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:8}}>
+                  <strong style={{fontSize:12,color:C.text}}>LED output {index+1} · GPIO{index+6}</strong>
+                  <LuxTog label={`Invert LED output ${index+1}`} on={item.offDuty>item.fullDuty} onToggle={()=>setLightPwmPolarity(index,item.offDuty<=item.fullDuty)}/>
+                </div>
+                <ISli label="Off duty" value={item.offDuty} min={0} max={255} onChange={value=>updateLightPwmCalibration(index,"offDuty",value)} color={C.bronze} unit=" PWM"/>
+                <ISli label="Full brightness duty" value={item.fullDuty} min={0} max={255} onChange={value=>updateLightPwmCalibration(index,"fullDuty",value)} color={C.bronze} unit=" PWM"/>
+                <button type="button" onClick={()=>saveLightPwmCalibration(index)} disabled={!bleConnected||Math.abs(item.offDuty-item.fullDuty)<8} style={{width:"100%",minHeight:40,background:bleConnected?"#c4a87a18":"#111110",border:`1px solid ${bleConnected?"#c4a87a55":"#2a2826"}`,borderRadius:9,color:bleConnected?C.bronze:C.textDim,fontSize:10,fontFamily:"inherit",opacity:bleConnected&&Math.abs(item.offDuty-item.fullDuty)>=8?1:.5}}>Save output {index+1} calibration to controller</button>
+              </div>)}
+              <div style={{fontSize:9,color:C.textDim,lineHeight:1.5,marginTop:8}}>Saved in controller flash. Keep actuator power disconnected while testing LED outputs.</div>
+            </div>}
           </div>
         )}
         {/* Step 3 - Timed travel calibration */}
@@ -1489,6 +1617,7 @@ function InstallerApp({onBack}) {
           <div style={{animation:"fadeUp 0.3s ease"}}>
             <IH title="Timed Travel Calibration" sub="Hold each direction to its physical endpoint, then save that endpoint"/>
             <div style={{background:"#1c1008",border:"1px solid #f59e0b44",borderRadius:12,padding:"12px",marginBottom:12,fontSize:10,color:"#fbbf24",lineHeight:1.6}}>Keep the actuator unloaded for this test. Hold only until it reaches the mechanical endpoint, release immediately, then save the endpoint. The full open run records the travel time.</div>
+            <button type="button" aria-label="Stop all roof movement" onClick={stopCommissioningMotion} style={{width:"100%",minHeight:50,display:"flex",alignItems:"center",justifyContent:"center",gap:8,background:"#5b1717",border:"1px solid #f87171",borderRadius:10,color:"#fff1f2",font:"600 12px var(--font-ui)",cursor:"pointer",marginBottom:12}}><IconPlayerStopFilled size={19}/>STOP ALL MOTION</button>
             <div style={{background:"#1a1917",border:"1px solid #2a2826",borderRadius:14,padding:"14px 16px",marginBottom:10,display:"flex",alignItems:"center",justifyContent:"space-between",gap:12}}>
               <div><div style={{color:C.text,fontSize:13}}>Lighting test</div><div style={{color:C.textDim,fontSize:10,marginTop:3}}>Verify both 24 V PWM dimmers before Wi-Fi setup</div></div>
               <button onClick={()=>{const next=!lightTestOn;setLightTestOn(next);sendInstallerCommand({cmd:"led",on:next,brightness:153,r:255,g:190,b:120});notify(next?"Lights on":"Lights off");}} style={{background:lightTestOn?"#c4a87a22":"#111110",border:`1px solid ${lightTestOn?"#c4a87a66":"#2a2826"}`,borderRadius:20,padding:"9px 14px",color:lightTestOn?C.bronze:C.textDim,fontSize:10,fontFamily:"inherit"}}>{lightTestOn?"ON":"OFF"}</button>

@@ -165,11 +165,16 @@ constexpr uint32_t HC160_PWM_FREQ = 15000;
 constexpr uint8_t HC160_PWM_RESOLUTION = 8;
 constexpr uint8_t HC160_PWM_MAX = 250;
 constexpr uint8_t DEMO_LIGHT_PWM_MAX = 255;
-constexpr bool DEMO_LIGHT_ACTIVE_LOW = true;
 constexpr uint8_t BTS7960_RPWM_CHANNEL = 0;
 constexpr uint8_t BTS7960_LPWM_CHANNEL = 1;
 constexpr uint8_t DEMO_LIGHT_PWM_CHANNEL_1 = 2;
 constexpr uint8_t DEMO_LIGHT_PWM_CHANNEL_2 = 3;
+
+struct LightPwmCalibration {
+  uint8_t offDuty = DEMO_LIGHT_PWM_MAX;
+  uint8_t fullDuty = 0;
+};
+LightPwmCalibration lightPwmCalibration[2];
 
 // Other
 #define PIN_HEATER_RELAY    9    // Active LOW (230V relay coil)
@@ -265,6 +270,22 @@ struct SensorData {
 };
 
 struct ScheduleEntry {
+  bool    on = false;
+  uint8_t hour = 0;
+  uint8_t minute = 0;
+  uint8_t daysMask = 0;
+  char    sceneId[16] = "";
+  uint32_t lastRunKey = 0;
+  bool    hasSceneSettings = false;
+  float   angle = 0;
+  uint8_t brightness = 0;
+  bool    lightsOn = false;
+  bool    heaterOn = false;
+  uint8_t heaterTarget = 22;
+  bool    weather = true;
+};
+
+struct LegacyScheduleEntry {
   bool    on = false;
   uint8_t hour = 0;
   uint8_t minute = 0;
@@ -371,7 +392,7 @@ void runSchedules();
 void loadSchedules();
 void saveSchedules();
 void handleScheduleCommand(JsonDocument& doc);
-void applyScene(const char* sceneId);
+void applyScene(const char* sceneId, JsonDocument* overrides = nullptr);
 void IRAM_ATTR windISR();
 
 class ProvisioningServerCallbacks : public BLEServerCallbacks {
@@ -748,7 +769,7 @@ void onMqttMessage(char* topic, byte* payload, unsigned int length) {
       Serial.println("  Scene command rejected: unknown scene");
       return;
     }
-    applyScene(sceneId);
+    applyScene(sceneId, &doc);
   }
 
   // ── AUTO SETTINGS ──
@@ -964,11 +985,13 @@ float readFeedbackDeg(int idx) {
 
 void applyLED(int zoneIdx) {
   if (PROTOTYPE_HBRIDGE) {
-    const uint8_t brightnessPwm = sys.ledOn ? sys.brightness : 0;
-    const uint8_t pwmVal = DEMO_LIGHT_ACTIVE_LOW ? DEMO_LIGHT_PWM_MAX - brightnessPwm : brightnessPwm;
-    ledcWriteChannel(DEMO_LIGHT_PWM_CHANNEL_1, pwmVal);
-    ledcWriteChannel(DEMO_LIGHT_PWM_CHANNEL_2, pwmVal);
-    Serial.printf("  Demo lights → %s %d%% (PWM1/PWM2=%d)\n", sys.ledOn ? "ON" : "OFF", sys.brightness, pwmVal);
+    const uint8_t duties[2] = {
+      sys.ledOn ? (uint8_t)map(sys.brightness, 0, DEMO_LIGHT_PWM_MAX, lightPwmCalibration[0].offDuty, lightPwmCalibration[0].fullDuty) : lightPwmCalibration[0].offDuty,
+      sys.ledOn ? (uint8_t)map(sys.brightness, 0, DEMO_LIGHT_PWM_MAX, lightPwmCalibration[1].offDuty, lightPwmCalibration[1].fullDuty) : lightPwmCalibration[1].offDuty,
+    };
+    ledcWriteChannel(DEMO_LIGHT_PWM_CHANNEL_1, duties[0]);
+    ledcWriteChannel(DEMO_LIGHT_PWM_CHANNEL_2, duties[1]);
+    Serial.printf("  Demo lights → %s %d%% (PWM1/PWM2=%u/%u)\n", sys.ledOn ? "ON" : "OFF", sys.brightness, duties[0], duties[1]);
     return;
   }
   if (!FULL_HARDWARE_GPIO_ENABLED) {
@@ -1009,22 +1032,38 @@ void applyHeater() {
 //  SCENE PRESETS
 // ══════════════════════════════════════════════════════════════
 
-void applyScene(const char* sceneId) {
+void applyScene(const char* sceneId, JsonDocument* overrides) {
   Serial.printf("  Scene → %s\n", sceneId);
-  if (PROTOTYPE_HBRIDGE && strcmp(sceneId, "open") != 0 && strcmp(sceneId, "sunrise") != 0 &&
-      strcmp(sceneId, "storm") != 0 && strcmp(sceneId, "off") != 0) {
-    Serial.println("  Scene rejected: C6 bench mode has no intermediate-position feedback");
-    return;
-  }
   snprintf(sys.activeScene, sizeof(sys.activeScene), "%s", sceneId);
 
-  if      (strcmp(sceneId, "entertain") == 0) { moveAllZones(75); sys.brightness=165; sys.ledOn=true;  sys.heaterOn=false; }
-  else if (strcmp(sceneId, "shade")     == 0) { moveAllZones(15); sys.brightness=76;  sys.ledOn=true;  sys.heaterOn=false; }
-  else if (strcmp(sceneId, "evening")   == 0) { moveAllZones(50); sys.brightness=115; sys.ledOn=true;  sys.heaterOn=true;  sys.heaterTarget=23; }
-  else if (strcmp(sceneId, "storm")     == 0) { moveAllZones(0);  sys.brightness=0;   sys.ledOn=false; sys.heaterOn=false; }
-  else if (strcmp(sceneId, "sunrise")   == 0) { moveAllZones(85); sys.brightness=230; sys.ledOn=true;  sys.heaterOn=false; }
-  else if (strcmp(sceneId, "open")      == 0) { moveAllZones(90); sys.brightness=0;   sys.ledOn=false; sys.heaterOn=false; }
-  else /* off */                              { moveAllZones(0);  sys.brightness=0;   sys.ledOn=false; sys.heaterOn=false; }
+  float sceneAngle = 0;
+  if      (strcmp(sceneId, "entertain") == 0) { sceneAngle=75; sys.brightness=165; sys.ledOn=true;  sys.heaterOn=false; }
+  else if (strcmp(sceneId, "shade")     == 0) { sceneAngle=15; sys.brightness=76;  sys.ledOn=true;  sys.heaterOn=false; }
+  else if (strcmp(sceneId, "evening")   == 0) { sceneAngle=50; sys.brightness=115; sys.ledOn=true;  sys.heaterOn=true;  sys.heaterTarget=23; }
+  else if (strcmp(sceneId, "storm")     == 0) { sceneAngle=0;  sys.brightness=0;   sys.ledOn=false; sys.heaterOn=false; }
+  else if (strcmp(sceneId, "sunrise")   == 0) { sceneAngle=85; sys.brightness=230; sys.ledOn=true;  sys.heaterOn=false; }
+  else if (strcmp(sceneId, "open")      == 0) { sceneAngle=85; sys.brightness=0;   sys.ledOn=false; sys.heaterOn=false; }
+  else /* off */                              { sceneAngle=0;  sys.brightness=0;   sys.ledOn=false; sys.heaterOn=false; }
+
+  if (overrides) {
+    if (overrides->containsKey("angle")) sceneAngle = constrain((*overrides)["angle"].as<float>(), 0.0f, 85.0f);
+    if (overrides->containsKey("lightsOn")) sys.ledOn = (*overrides)["lightsOn"].as<bool>();
+    if (overrides->containsKey("brightness")) sys.brightness = constrain((*overrides)["brightness"].as<int>(), 0, 255);
+    if (overrides->containsKey("heaterOn")) sys.heaterOn = (*overrides)["heaterOn"].as<bool>();
+    if (overrides->containsKey("heaterTarget")) sys.heaterTarget = constrain((*overrides)["heaterTarget"].as<int>(), 5, 35);
+    if (overrides->containsKey("weather")) sys.autoCloseRain = (*overrides)["weather"].as<bool>();
+  }
+
+  if (PROTOTYPE_HBRIDGE) {
+    const float ratio = constrain(sceneAngle / 85.0f, 0.0f, 1.0f);
+    for (int i = 0; i < MAX_ZONES; i++) {
+      if (!zoneControlEnabled(i)) continue;
+      const float target = zones[i].closeLimit + ratio * (zones[i].openLimit - zones[i].closeLimit);
+      moveZoneTo(i, target);
+    }
+  } else {
+    moveAllZones(sceneAngle);
+  }
 
   applyLED(-1);
   applyHeater();
@@ -1122,6 +1161,12 @@ void publishState() {
   doc["activeScene"]    = sys.activeScene;
   doc["rssi"]           = WiFi.RSSI();
   doc["uptime"]         = millis() / 1000;
+  JsonArray pwmCalibration = doc.createNestedArray("lightPwmCalibration");
+  for (const auto& output : lightPwmCalibration) {
+    JsonObject calibration = pwmCalibration.createNestedObject();
+    calibration["offDuty"] = output.offDuty;
+    calibration["fullDuty"] = output.fullDuty;
+  }
 
   // Zone states
   JsonArray zArr = doc.createNestedArray("zones");
@@ -1189,6 +1234,12 @@ void publishBleStatus(const char* type, bool ok, const char* message) {
   doc["deviceId"] = DEVICE_ID;
   doc["commissioned"] = deviceCommissioned;
   doc["hardwareMode"] = hardwareModeName();
+  JsonArray pwmCalibration = doc.createNestedArray("lightPwmCalibration");
+  for (const auto& output : lightPwmCalibration) {
+    JsonObject calibration = pwmCalibration.createNestedObject();
+    calibration["offDuty"] = output.offDuty;
+    calibration["fullDuty"] = output.fullDuty;
+  }
   char payload[256];
   size_t length = serializeJson(doc, payload, sizeof(payload));
   provisioningStatus->setValue((uint8_t*)payload, length);
@@ -1319,6 +1370,24 @@ void handleBleCommand(const String& message) {
       if (doc.containsKey("b")) sys.ledB = constrain(doc["b"].as<int>(), 0, 255);
       applyLED(-1);
       publishBleStatus("test", true, sys.ledOn ? "Lights on" : "Lights off");
+      return;
+    }
+    if (strcmp(command, "lightCalibration") == 0) {
+      const int outputNumber = doc["output"] | 0;
+      const int offDuty = doc["offDuty"] | -1;
+      const int fullDuty = doc["fullDuty"] | -1;
+      if (!PROTOTYPE_HBRIDGE || outputNumber < 1 || outputNumber > 2 ||
+          offDuty < 0 || offDuty > DEMO_LIGHT_PWM_MAX ||
+          fullDuty < 0 || fullDuty > DEMO_LIGHT_PWM_MAX || abs(offDuty - fullDuty) < 8) {
+        publishBleStatus("test", false, "Invalid light PWM calibration");
+        return;
+      }
+      lightPwmCalibration[outputNumber - 1].offDuty = (uint8_t)offDuty;
+      lightPwmCalibration[outputNumber - 1].fullDuty = (uint8_t)fullDuty;
+      saveState();
+      applyLED(-1);
+      stateChanged = true;
+      publishBleStatus("test", true, "Light PWM calibration saved");
       return;
     }
     if (strcmp(command, "louver") == 0) {
@@ -1490,6 +1559,10 @@ void loadConfig() {
   sys.ledR           = prefs.getUChar("led_r",     255);
   sys.ledG           = prefs.getUChar("led_g",     224);
   sys.ledB           = prefs.getUChar("led_b",     178);
+  lightPwmCalibration[0].offDuty = prefs.getUChar("l1_off", DEMO_LIGHT_PWM_MAX);
+  lightPwmCalibration[0].fullDuty = prefs.getUChar("l1_full", 0);
+  lightPwmCalibration[1].offDuty = prefs.getUChar("l2_off", DEMO_LIGHT_PWM_MAX);
+  lightPwmCalibration[1].fullDuty = prefs.getUChar("l2_full", 0);
   sys.heaterOn       = prefs.getBool("heat_on",    false);
   sys.heaterTarget   = prefs.getUChar("heat_tgt",  22);
   sys.heaterInstalled= prefs.getBool("heat_inst",  false);
@@ -1524,8 +1597,17 @@ void loadSchedules() {
     char key[8];
     snprintf(key, sizeof(key), "s%d", i);
     schedules[i] = ScheduleEntry{};
-    if (prefs.getBytesLength(key) == sizeof(ScheduleEntry)) {
+    const size_t storedLength = prefs.getBytesLength(key);
+    if (storedLength == sizeof(ScheduleEntry)) {
       prefs.getBytes(key, &schedules[i], sizeof(ScheduleEntry));
+    } else if (storedLength == sizeof(LegacyScheduleEntry)) {
+      LegacyScheduleEntry legacy{};
+      prefs.getBytes(key, &legacy, sizeof(legacy));
+      schedules[i].on = legacy.on;
+      schedules[i].hour = legacy.hour;
+      schedules[i].minute = legacy.minute;
+      schedules[i].daysMask = legacy.daysMask;
+      snprintf(schedules[i].sceneId, sizeof(schedules[i].sceneId), "%s", legacy.sceneId);
     }
     schedules[i].lastRunKey = 0;
   }
@@ -1562,7 +1644,22 @@ void handleScheduleCommand(JsonDocument& doc) {
     const int minute = doc["minute"] | -1;
     const int daysMask = doc["daysMask"] | 0;
     const char* sceneId = doc["sceneId"] | "sunrise";
-    if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || daysMask < 0 || daysMask > 127 || strlen(sceneId) >= sizeof(entry.sceneId)) {
+    const bool hasSceneSettings = doc.containsKey("angle") || doc.containsKey("lightsOn") ||
+      doc.containsKey("brightness") || doc.containsKey("heaterOn") || doc.containsKey("heaterTarget") ||
+      doc.containsKey("weather");
+    const bool knownScene = strcmp(sceneId, "entertain") == 0 || strcmp(sceneId, "shade") == 0 ||
+      strcmp(sceneId, "evening") == 0 || strcmp(sceneId, "storm") == 0 ||
+      strcmp(sceneId, "sunrise") == 0 || strcmp(sceneId, "open") == 0 || strcmp(sceneId, "off") == 0;
+    const float sceneAngle = doc["angle"] | 0.0f;
+    const int brightness = doc["brightness"] | 0;
+    const int heaterTarget = doc["heaterTarget"] | 22;
+    const bool completeSceneSettings = doc.containsKey("angle") && doc.containsKey("lightsOn") &&
+      doc.containsKey("brightness") && doc.containsKey("heaterOn") && doc.containsKey("heaterTarget") &&
+      doc.containsKey("weather");
+    if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || daysMask < 0 || daysMask > 127 ||
+        strlen(sceneId) >= sizeof(entry.sceneId) || !knownScene ||
+        (hasSceneSettings && (!completeSceneSettings || !isfinite(sceneAngle) || sceneAngle < 0 || sceneAngle > 85 ||
+          brightness < 0 || brightness > 255 || heaterTarget < 5 || heaterTarget > 35))) {
       Serial.println("  Schedule rejected: invalid time, days, or scene");
       return;
     }
@@ -1572,6 +1669,15 @@ void handleScheduleCommand(JsonDocument& doc) {
     entry.daysMask = daysMask;
     snprintf(entry.sceneId, sizeof(entry.sceneId), "%s", sceneId);
     entry.lastRunKey = 0;
+    entry.hasSceneSettings = hasSceneSettings;
+    if (hasSceneSettings) {
+      entry.angle = sceneAngle;
+      entry.brightness = brightness;
+      entry.lightsOn = doc["lightsOn"].as<bool>();
+      entry.heaterOn = doc["heaterOn"].as<bool>();
+      entry.heaterTarget = heaterTarget;
+      entry.weather = doc["weather"].as<bool>();
+    }
     saveSchedules();
     Serial.printf("  Schedule %d saved: %s %02d:%02d mask=%u scene=%s\n", id, entry.on ? "ON" : "OFF", entry.hour, entry.minute, entry.daysMask, entry.sceneId);
   } else {
@@ -1602,7 +1708,18 @@ void runSchedules() {
         entry.hour != localNow.tm_hour || entry.minute != localNow.tm_min || entry.lastRunKey == runKey) continue;
     entry.lastRunKey = runKey;
     Serial.printf("  Schedule %d firing: %s\n", i + 1, entry.sceneId);
-    applyScene(entry.sceneId);
+    if (entry.hasSceneSettings) {
+      StaticJsonDocument<192> overrides;
+      overrides["angle"] = entry.angle;
+      overrides["lightsOn"] = entry.lightsOn;
+      overrides["brightness"] = entry.brightness;
+      overrides["heaterOn"] = entry.heaterOn;
+      overrides["heaterTarget"] = entry.heaterTarget;
+      overrides["weather"] = entry.weather;
+      applyScene(entry.sceneId, &overrides);
+    } else {
+      applyScene(entry.sceneId);
+    }
     stateChanged = true;
   }
 }
@@ -1614,6 +1731,10 @@ void saveState() {
   prefs.putUChar("led_r",   sys.ledR);
   prefs.putUChar("led_g",   sys.ledG);
   prefs.putUChar("led_b",   sys.ledB);
+  prefs.putUChar("l1_off", lightPwmCalibration[0].offDuty);
+  prefs.putUChar("l1_full", lightPwmCalibration[0].fullDuty);
+  prefs.putUChar("l2_off", lightPwmCalibration[1].offDuty);
+  prefs.putUChar("l2_full", lightPwmCalibration[1].fullDuty);
   prefs.putBool("heat_on",  sys.heaterOn);
   prefs.putUChar("heat_tgt",sys.heaterTarget);
   prefs.putBool("heat_inst",sys.heaterInstalled);
@@ -1743,17 +1864,16 @@ void initMotorOutputsSafe() {
     // Separate motor channels share a timer; lighting uses channels 2/3.
     pinMode(BENCH_LIGHT_PWM_1, OUTPUT);
     pinMode(BENCH_LIGHT_PWM_2, OUTPUT);
-    digitalWrite(BENCH_LIGHT_PWM_1, DEMO_LIGHT_ACTIVE_LOW ? HIGH : LOW);
-    digitalWrite(BENCH_LIGHT_PWM_2, DEMO_LIGHT_ACTIVE_LOW ? HIGH : LOW);
+    digitalWrite(BENCH_LIGHT_PWM_1, lightPwmCalibration[0].offDuty > 127 ? HIGH : LOW);
+    digitalWrite(BENCH_LIGHT_PWM_2, lightPwmCalibration[1].offDuty > 127 ? HIGH : LOW);
     ledcAttachChannel(RELAY_EXTEND[0], HC160_PWM_FREQ, HC160_PWM_RESOLUTION, BTS7960_RPWM_CHANNEL);
     ledcAttachChannel(RELAY_RETRACT[0], HC160_PWM_FREQ, HC160_PWM_RESOLUTION, BTS7960_LPWM_CHANNEL);
     ledcWriteChannel(BTS7960_RPWM_CHANNEL, 0);
     ledcWriteChannel(BTS7960_LPWM_CHANNEL, 0);
     ledcAttachChannel(BENCH_LIGHT_PWM_1, PWM_FREQ, PWM_RESOLUTION, DEMO_LIGHT_PWM_CHANNEL_1);
     ledcAttachChannel(BENCH_LIGHT_PWM_2, PWM_FREQ, PWM_RESOLUTION, DEMO_LIGHT_PWM_CHANNEL_2);
-    const uint8_t inactiveLightPwm = DEMO_LIGHT_ACTIVE_LOW ? DEMO_LIGHT_PWM_MAX : 0;
-    ledcWriteChannel(DEMO_LIGHT_PWM_CHANNEL_1, inactiveLightPwm);
-    ledcWriteChannel(DEMO_LIGHT_PWM_CHANNEL_2, inactiveLightPwm);
+    ledcWriteChannel(DEMO_LIGHT_PWM_CHANNEL_1, lightPwmCalibration[0].offDuty);
+    ledcWriteChannel(DEMO_LIGHT_PWM_CHANNEL_2, lightPwmCalibration[1].offDuty);
   }
 }
 
