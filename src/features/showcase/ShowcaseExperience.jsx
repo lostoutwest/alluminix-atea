@@ -31,7 +31,7 @@ const SCENES = [
 const SCENE_DURATION = 16000;
 const SHOW_DURATION = SCENES.length * SCENE_DURATION;
 
-export default function ShowcaseExperience({connected,hardwareMode,lightingOn,brightness,onClose,onScene,onLighting,onBrightness,onRoof,onStop}) {
+export default function ShowcaseExperience({connected,localControlActive=false,hardwareMode,lightingOn,brightness,onClose,onScene,onLighting,onBrightness,onRoof,onStop}) {
   const [running,setRunning]=useState(false);
   const [paused,setPaused]=useState(false);
   const [finished,setFinished]=useState(false);
@@ -57,6 +57,11 @@ export default function ShowcaseExperience({connected,hardwareMode,lightingOn,br
 
   useEffect(()=>()=>{engineRef.current?.close();engineRef.current=null;},[]);
   useEffect(()=>{engineRef.current?.setMix({volume,music:musicVolume,effects:effectsVolume});},[volume,musicVolume,effectsVolume]);
+  useEffect(()=>{
+    if(!localControlActive)return;
+    setPaused(true);
+    setImmersive(false);
+  },[localControlActive]);
 
   useEffect(()=>{
     if(!running||paused||finished)return;
@@ -149,7 +154,7 @@ export default function ShowcaseExperience({connected,hardwareMode,lightingOn,br
     {immersive&&running&&!paused&&<button className="showcase__wake" onClick={()=>setImmersive(false)} aria-label="Show showcase controls"><span>{scene.name}<small>Tap anywhere for controls</small></span></button>}
     <header className="showcase__header">
       <img className="showcase__logo" src="/brand/alluminix-wordmark.png" alt="Alluminix"/>
-      <div className={`showcase__status ${connected?'is-online':''}`}><IconBluetooth size={16}/>{connected?'Roof connected':'Visual demo · roof offline'}</div>
+      <div className={`showcase__status ${connected&&!localControlActive?'is-online':''}`}><IconBluetooth size={16}/>{localControlActive?'Wall switch control':connected?'Roof connected':'Roof offline · wall controls available'}</div>
       {running&&!paused&&<button className="showcase__screensaver" onClick={()=>setImmersive(true)}>Screensaver</button>}
       <button className="showcase__icon-button" onClick={close} aria-label="Close showcase"><IconX size={22}/></button>
     </header>
