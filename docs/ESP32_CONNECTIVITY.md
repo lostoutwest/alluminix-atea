@@ -72,3 +72,11 @@ Sensor messages contain rain, wind, RSSI, and device identity. State messages co
 Bench-test with actuator and heater power disconnected first. Verify relay polarity, limit/feedback calibration, emergency stop behavior, rain/wind arbitration, and MQTT disconnect behavior before connecting mains-powered heaters or full-size actuators.
 
 The normal `seeed_xiao_esp32c6` environment is network-only. `seeed_xiao_esp32c6_hbridge` is the maintained 30-pin C6 Nano demo/master target: GPIO19 drives BTS7960 RPWM/open, GPIO20 drives BTS7960 LPWM/close, and GPIO18 is unused. The wall OPEN and CLOSE momentary inputs are GPIO21 and GPIO22 respectively, and the maintained wall LIGHTS switch is GPIO1; all are wired to GND and internally pulled up. The two separate 24V LED PWM module inputs are GPIO6 and GPIO7. The firmware uses 15kHz actuator PWM and independently calibrated 1kHz LED PWM outputs. Each LED output's off-duty and full-brightness duty are saved in controller NVS and can be adjusted over encrypted BLE in Installer Mode. Wall controls are debounced, actuator motion stops on release or conflicting wall inputs, and outputs initialize to their configured inactive levels. Confirm common ground, module input polarity, and external pull-downs before applying motor or LED power.
+
+## Local wall control invariant
+
+The physical wall controls are a mandatory local path and do not depend on Wi-Fi, MQTT, the phone app, or cloud availability. On the maintained ESP32-C6 Nano target, OPEN (GPIO21), CLOSE (GPIO22), and LIGHTS (GPIO1) are read directly by the controller.
+
+OPEN/CLOSE are serviced before network work in the main loop and again after MQTT servicing. While either physical movement switch is held, wall control is authoritative: MQTT, BLE installer actuator tests, scheduled scenes, and showcase/demo roof commands must yield. Releasing the movement switch stops the actuator. Conflicting OPEN+CLOSE input also stops the actuator.
+
+The app receives `localControlAvailable`, `wallControlActive`, `wallOpenPressed`, `wallClosePressed`, `wallLightsEnabled`, and `controlSource` in controller state. If local movement becomes active, the app stops its own movement UI and exits/pauses Showcase so the physical switch wins cleanly. When the controller is offline to the app, the wall controls remain operational locally.

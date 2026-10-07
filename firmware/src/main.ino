@@ -104,7 +104,7 @@
 #include "secrets.device.h"
 
 // ── DEVICE IDENTITY ────────────────────────────────────────────
-#define FIRMWARE_VERSION    "v1.0.1"
+#define FIRMWARE_VERSION    "v1.0.2"
 #define HARDWARE_REV        "r1"
 #define MAX_ZONES           4
 #define MAX_SCHEDULES       8
@@ -378,6 +378,10 @@ const char* hardwareModeName() {
   return "network-only";
 }
 
+bool wallMotionOverrideActive() {
+  return PROTOTYPE_HBRIDGE && wallAction != 0;
+}
+
 void startBleProvisioning(bool allowCommissioned = false);
 void stopBleProvisioning();
 void handleBleCommand(const String& message);
@@ -455,7 +459,7 @@ void setup() {
   // setup can delay the rest of startup.
   initMotorOutputsSafe();
   Serial.println("\n╔═══════════════════════════════╗");
-  Serial.println("║  ATEA AUTOMATION  ·  v1.0.1  ║");
+  Serial.println("║  ATEA AUTOMATION  ·  v1.0.2  ║");
   Serial.println("╚═══════════════════════════════╝");
 
   // Load commissioning identity before starting BLE or network services.
@@ -524,7 +528,8 @@ void setup() {
   wifiClient.setCACert(MQTT_ROOT_CA);
   mqtt.setServer(MQTT_HOST, MQTT_PORT);
   mqtt.setCallback(onMqttMessage);
-  mqtt.setBufferSize(3072);
+  mqtt.setBufferSize(4096);
+  mqtt.setSocketTimeout(1);
   connectMQTT();
 
   loadSchedules();
@@ -554,6 +559,10 @@ void loop() {
   checkSerialProvisioning();
   checkServiceButton(now);
 
+  // Physical controls are serviced before any network work. Local control must
+  // remain responsive even with no Wi-Fi, no broker, or a dead phone.
+  checkWallControls(now);
+
   // ── MQTT keepalive ──
   maintainWiFi(now);
   if (!mqtt.connected()) {
@@ -564,9 +573,12 @@ void loop() {
   }
   mqtt.loop();
 
+  // Re-check after network work so a wall press wins over app/demo commands.
+  checkWallControls(millis());
+
   // Controller-side routines continue to run while the phone is closed.
+  // Scheduled scenes yield while a physical OPEN/CLOSE switch is being held.
   runSchedules();
-  checkWallControls(now);
 
   // ── Sensor read every 5s ──
   if (FULL_HARDWARE_GPIO_ENABLED && now - lastSensorRead > 5000) {
@@ -651,8 +663,9 @@ void checkWallControls(unsigned long now) {
     return;
   }
   if (now - wallCandidateSince < WALL_DEBOUNCE_MS) return;
+  const int8_t candidateAction = (wallOpenCandidate == wallCloseCandidate) ? 0 : (wallOpenCandidate ? 1 : -1);
   if (wallOpenStable == wallOpenCandidate && wallCloseStable == wallCloseCandidate &&
-      wallLightStable == wallLightCandidate) return;
+      wallLightStable == wallLightCandidate && candidateAction == wallAction) return;
 
   wallOpenStable = wallOpenCandidate;
   wallCloseStable = wallCloseCandidate;
@@ -660,6 +673,7 @@ void checkWallControls(unsigned long now) {
   wallLightStable = wallLightCandidate;
   if (lightChanged) {
     sys.ledOn = wallLightStable;
+    sys.activeScene[0] = '\0';
     applyLED(-1);
     Serial.printf("  Wall lights: %s\n", wallLightStable ? "ON" : "OFF");
   }
@@ -667,6 +681,7 @@ void checkWallControls(unsigned long now) {
   if (requestedAction == wallAction) return;
 
   wallAction = requestedAction;
+  sys.activeScene[0] = '\0';
   if (wallAction == 0) {
     stopZone(0);
     Serial.println("  Wall control released or conflicting: actuator stopped");
@@ -712,6 +727,15 @@ void onMqttMessage(char* topic, byte* payload, unsigned int length) {
   const char* cmd = doc["cmd"] | "";
   if (strlen(cmd) == 0) {
     Serial.println("  Command rejected: missing cmd");
+    return;
+  }
+
+  // A physical OPEN/CLOSE switch is authoritative while held. Network/demo
+  // motion commands cannot stop, reverse, or re-target the roof underneath it.
+  if (wallMotionOverrideActive() &&
+      (strcmp(cmd, "louver") == 0 || strcmp(cmd, "scene") == 0 || strcmp(cmd, "stop") == 0)) {
+    Serial.printf("  %s command ignored: wall switch has control\n", cmd);
+    stateChanged = true;
     return;
   }
 
@@ -1033,6 +1057,10 @@ void applyHeater() {
 // ══════════════════════════════════════════════════════════════
 
 void applyScene(const char* sceneId, JsonDocument* overrides) {
+  if (wallMotionOverrideActive()) {
+    Serial.printf("  Scene %s deferred: wall switch has control\n", sceneId);
+    return;
+  }
   Serial.printf("  Scene → %s\n", sceneId);
   snprintf(sys.activeScene, sizeof(sys.activeScene), "%s", sceneId);
 
@@ -1135,11 +1163,17 @@ void runSafetyLogic() {
 // ══════════════════════════════════════════════════════════════
 
 void publishState() {
-  StaticJsonDocument<3072> doc;
+  StaticJsonDocument<4096> doc;
   doc["deviceId"]       = DEVICE_ID;
   doc["firmware"]       = FIRMWARE_VERSION;
   doc["status"]         = "online";
   doc["hardwareMode"]   = hardwareModeName();
+  doc["localControlAvailable"] = PROTOTYPE_HBRIDGE;
+  doc["wallControlActive"] = wallMotionOverrideActive();
+  doc["wallOpenPressed"] = wallOpenStable;
+  doc["wallClosePressed"] = wallCloseStable;
+  doc["wallLightsEnabled"] = wallLightStable;
+  doc["controlSource"] = wallMotionOverrideActive() ? "wall" : "remote";
   doc["ts"]             = millis();
   doc["ledOn"]          = sys.ledOn;
   doc["brightness"]     = sys.brightness;
@@ -1194,7 +1228,7 @@ void publishState() {
     z["travelMs"] = zones[i].timedTravelMs;
   }
 
-  char buf[3072];
+  char buf[4096];
   serializeJson(doc, buf);
   mqtt.publish(TOPIC_STATE.c_str(), buf, true);  // retained=true
   Serial.println("  ↑ State published");
@@ -1324,6 +1358,12 @@ void handleBleCommand(const String& message) {
       return;
     }
     const int zoneIdx = zoneNumber - 1;
+    const bool actuatorTestCommand =
+      strcmp(command, "stop") == 0 || strcmp(command, "calibrate") == 0 || strcmp(command, "louver") == 0;
+    if (wallMotionOverrideActive() && actuatorTestCommand) {
+      publishBleStatus("test", false, "Wall switch has control");
+      return;
+    }
     if (strcmp(command, "stop") == 0) {
       stopZone(zoneIdx);
       publishBleStatus("test", true, "Actuator stopped");
