@@ -448,6 +448,7 @@ function HomeownerApp({tenant, userName, onLogout, onInstaller, initialShowcase=
   const [audioSrc,setAudioSrc]   = useState("");
   const [audioDuration,setAudioDuration] = useState(0);
   const [deviceState,setDeviceState] = useState({connection:"unconfigured"});
+  const wallControlActive=Boolean(deviceState.wallControlActive);
   const zoneConfiguration=useZoneConfiguration();
   const availableZones=enabledZoneOptions(zoneConfiguration);
   const zone=availableZones.some(item=>item.index===selectedZoneIndex)?selectedZoneIndex:(availableZones[0]?.index??0);
@@ -527,6 +528,7 @@ function HomeownerApp({tenant, userName, onLogout, onInstaller, initialShowcase=
   },[deviceState,locked,zone]);
 
   const animateTo = useCallback((target,sendCommand=true)=>{
+    if(wallControlActive){notify("Wall switch has control");return;}
     if(!availableZones.length){notify("Enable a roof zone in Installer Mode first");return;}
     const safeTarget=Math.max(0,Math.min(160,target));
     if(moveTimerRef.current)clearInterval(moveTimerRef.current);
@@ -547,30 +549,42 @@ function HomeownerApp({tenant, userName, onLogout, onInstaller, initialShowcase=
       if(progress>=1){clearInterval(iv);moveTimerRef.current=null;setMoving(false);}
     },100);
     moveTimerRef.current=iv;
-  },[locked,deviceState.connection,notify,zone,availableZones.length]);
+  },[locked,deviceState.connection,notify,zone,availableZones.length,wallControlActive]);
 
   const stopMovement=useCallback(()=>{
+    if(wallControlActive){notify("Wall switch has control");return;}
     if(moveTimerRef.current){clearInterval(moveTimerRef.current);moveTimerRef.current=null;}
     setMoving(false);
     if(!HOME_SHOW_DEMO||deviceState.connection==="online")sendDeviceCommand({cmd:"stop",zone:locked?undefined:zone+1});
     notify("Stop requested");
-  },[deviceState.connection,locked,notify,sendDeviceCommand,zone]);
+  },[deviceState.connection,locked,notify,sendDeviceCommand,wallControlActive,zone]);
 
   useEffect(()=>()=>{if(moveTimerRef.current)clearInterval(moveTimerRef.current);},[]);
+
+  useEffect(()=>{
+    if(!wallControlActive)return;
+    if(moveTimerRef.current){clearInterval(moveTimerRef.current);moveTimerRef.current=null;}
+    setMoving(false);
+    setAS(null);
+    setShowcaseOpen(false);
+    notify("Wall switch control · app and demo paused");
+  },[notify,wallControlActive]);
 
   const setLighting=(next)=>{setLedOn(next);sendDeviceCommand({cmd:"led",zone:locked?undefined:zone+1,on:next});};
   const setBrightness=(next)=>{setBri(next);sendDeviceCommand({cmd:"led",zone:locked?undefined:zone+1,brightness:Math.round(next*2.55)});};
   const runShowcaseScene=useCallback((nextScene)=>{
+    if(wallControlActive){notify("Wall switch has control");return;}
     const target=deviceState.hardwareMode==="prototype-hbridge"?nextScene.benchRoof:nextScene.roof;
     setAS(nextScene.sceneId);setLedOn(nextScene.light>0);setBri(nextScene.light);
     animateTo(target);
     sendDeviceCommand({cmd:"led",zone:locked?undefined:zone+1,on:nextScene.light>0,brightness:Math.round(nextScene.light*2.55)});
-  },[animateTo,deviceState.hardwareMode,locked,sendDeviceCommand,zone]);
+  },[animateTo,deviceState.hardwareMode,locked,notify,sendDeviceCommand,wallControlActive,zone]);
   const runShowcaseBrightness=useCallback((next)=>{
+    if(wallControlActive)return;
     const level=Math.max(0,Math.min(100,Math.round(next)));
     setLedOn(level>0);setBri(level);
     sendDeviceCommand({cmd:"led",zone:locked?undefined:zone+1,on:level>0,brightness:Math.round(level*2.55)});
-  },[locked,sendDeviceCommand,zone]);
+  },[locked,sendDeviceCommand,wallControlActive,zone]);
   const runShowcaseRoof=useCallback((direction)=>animateTo(direction==="open"?160:0),[animateTo]);
   const setLedColour=(color)=>{setLedColor(color);sendDeviceCommand({cmd:"led",zone:locked?undefined:zone+1,r:color.r,g:color.g,b:color.b});};
   const setHeating=(next)=>{setHOn(next);sendDeviceCommand({cmd:"heater",on:next,target:heaterTemp});};
@@ -582,6 +596,7 @@ function HomeownerApp({tenant, userName, onLogout, onInstaller, initialShowcase=
   },[availableZones.length,deviceState.connection,deviceState.zonesLocked,sendDeviceCommand]);
   const setWeatherResponse=(next)=>{setWA(next);sendDeviceCommand({cmd:"autoClose",enabled:next});};
   const applyScene=(sc)=>{
+    if(wallControlActive){notify("Wall switch has control");return;}
     const brightnessValue=Math.round((sc.lightsOn?sc.brightness:0)*2.55);
     setAS(sc.id);setBri(sc.lightsOn?sc.brightness:0);setLedOn(sc.lightsOn);setHOn(sc.heaterOn);setHTemp(sc.heaterTemp);setWA(sc.weather);setPlaying(sc.musicOn);setVol(sc.volume);
     sendDeviceCommand({cmd:"scene",sceneId:sc.id,angle:sc.angle,lightsOn:sc.lightsOn,brightness:brightnessValue,heaterOn:sc.heaterOn,heaterTarget:sc.heaterTemp,weather:sc.weather});
@@ -657,6 +672,7 @@ function HomeownerApp({tenant, userName, onLogout, onInstaller, initialShowcase=
       <GS/>
       {showcaseOpen&&<ShowcaseExperience
         connected={deviceState.connection==="online"}
+        localControlActive={wallControlActive}
         hardwareMode={deviceState.hardwareMode}
         lightingOn={ledOn}
         brightness={brightness}
@@ -689,6 +705,14 @@ function HomeownerApp({tenant, userName, onLogout, onInstaller, initialShowcase=
           <span><strong>Home Show Showcase</strong><span>6 scenes · roof, light and sound</span></span>
           <IconArrowUp size={18}/>
         </button>
+      )}
+
+      {/* Local control ribbon */}
+      {wallControlActive&&(
+        <div style={{background:"rgba(196,168,122,0.10)",borderBottom:`1px solid ${C.bronzeDim}55`,padding:"8px 20px",display:"flex",justifyContent:"space-between",gap:12}}>
+          <span style={{fontSize:11,color:C.bronze,letterSpacing:0.4}}>Wall switch control active · app/demo paused</span>
+          <span style={{fontSize:10,color:C.textDim}}>LOCAL</span>
+        </div>
       )}
 
       {/* Safety ribbon */}
