@@ -1,0 +1,41 @@
+name: Firmware compile check
+on:
+  pull_request:
+    paths:
+      - 'firmware/**'
+      - '.github/workflows/firmware-check.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install platformio==6.2.0
+      - name: Host behavior checks
+        run: |
+          python firmware/test/test_wall_controls.py
+          python firmware/test/test_ota.py
+      - name: Compile with example credentials only
+        run: |
+          cp firmware/include/secrets.device.example.h firmware/include/secrets.device.h
+          python -m platformio run -d firmware -e esp32c6_nano_hbridge
+          python firmware/scripts/package_ota.py
+      - name: Report bootloader rollback configuration
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          headers = Path.home().joinpath(".platformio/packages").glob("framework-arduinoespressif32-libs/esp32c6/**/sdkconfig.h")
+          for header in headers:
+              text = header.read_text()
+              enabled = "#define CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE 1" in text
+              print(f"C6 precompiled framework rollback configured: {enabled}")
+              break
+          else:
+              print("C6 rollback configuration could not be located; do not assume enabled")
+          PY
+      # Deliberately do not publish example-credential binaries as releases.

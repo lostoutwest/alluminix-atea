@@ -1,3 +1,4 @@
+import { Capacitor } from "@capacitor/core";
 import {
   BleClient,
   dataViewToText,
@@ -25,7 +26,13 @@ export type BleProvisioningMessage = {
   ok: boolean;
   message: string;
   deviceId?: string;
+  firmware?: string;
   commissioned?: boolean;
+  ssid?: string;
+  password?: string;
+  token?: string;
+  url?: string;
+  rollbackEnabled?: boolean;
   hardwareMode?: "full" | "prototype-hbridge" | "network-only";
   lightPwmCalibration?: { offDuty: number; fullDuty: number }[];
 };
@@ -261,6 +268,19 @@ class BleProvisioningService {
     return this.sendAndWait("status", { op: "s" });
   }
 
+  async startFirmwareUpdate(pin: string) {
+    if (!/^\d{6}$/.test(pin)) throw new Error("Enter the six-digit installer PIN.");
+    if (Capacitor.getPlatform() === "android" && this.state.device &&
+        await BleClient.getMtu(this.state.device.deviceId) < 512) {
+      throw new Error("Reconnect Bluetooth to negotiate the update connection size.");
+    }
+    return this.sendAndWait("update", { op: "update", pin }, 15_000);
+  }
+
+  async cancelFirmwareUpdate(pin: string) {
+    return this.sendAndWait("update", { op: "updateCancel", pin });
+  }
+
   async sendInstallerTest(command: Record<string, unknown>) {
     return this.sendAndWait("test", { op: "test", ...command });
   }
@@ -363,3 +383,4 @@ class BleProvisioningService {
 }
 
 export const bleProvisioningService = new BleProvisioningService();
+

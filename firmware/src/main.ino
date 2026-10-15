@@ -104,7 +104,7 @@
 #include "secrets.device.h"
 
 // ── DEVICE IDENTITY ────────────────────────────────────────────
-#define FIRMWARE_VERSION    "v1.0.1"
+#define FIRMWARE_VERSION    "v1.1.0-ota"
 #define HARDWARE_REV        "r1"
 #define MAX_ZONES           4
 #define MAX_SCHEDULES       8
@@ -394,6 +394,9 @@ void saveSchedules();
 void handleScheduleCommand(JsonDocument& doc);
 void applyScene(const char* sceneId, JsonDocument* overrides = nullptr);
 void IRAM_ATTR windISR();
+void stopZone(int idx);
+void applyHeater();
+#include "atea_ota.h"
 
 class ProvisioningServerCallbacks : public BLEServerCallbacks {
   void onDisconnect(BLEServer*) override {
@@ -451,6 +454,7 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
 // ══════════════════════════════════════════════════════════════
 void setup() {
   Serial.begin(115200);
+  otaMotorMutex = xSemaphoreCreateMutex();
   // Put both H-bridge inputs in the inactive state before BLE, Wi-Fi or NVS
   // setup can delay the rest of startup.
   initMotorOutputsSafe();
@@ -517,6 +521,8 @@ void setup() {
     Serial.println("SAFE MODE: hardware GPIO disabled");
   }
 
+  initWirelessUpdate();
+
   // Connect WiFi
   connectWiFi();
 
@@ -545,6 +551,8 @@ void setup() {
 // ══════════════════════════════════════════════════════════════
 void loop() {
   unsigned long now = millis();
+  if (serviceWirelessUpdate()) return;
+  confirmWirelessBoot();
 
   if (pendingProvisioningRestart > 0 && now >= pendingProvisioningRestart) {
     ESP.restart();
@@ -638,6 +646,18 @@ void checkServiceButton(unsigned long now) {
 
 void checkWallControls(unsigned long now) {
   if (!PROTOTYPE_HBRIDGE) return;
+  if (otaControlPaused()) return;
+  if (otaRearmWall) {
+    if (digitalRead(WALL_OPEN_PIN) == LOW || digitalRead(WALL_CLOSE_PIN) == LOW) {
+      wallCandidateSince = now;
+      return;
+    }
+    if (now - wallCandidateSince < WALL_DEBOUNCE_MS) return;
+    wallOpenStable = wallOpenCandidate = false;
+    wallCloseStable = wallCloseCandidate = false;
+    wallAction = 0;
+    otaRearmWall = false;
+  }
 
   const bool openPressed = digitalRead(WALL_OPEN_PIN) == LOW;
   const bool closePressed = digitalRead(WALL_CLOSE_PIN) == LOW;
@@ -661,6 +681,7 @@ void checkWallControls(unsigned long now) {
   if (lightChanged) {
     sys.ledOn = wallLightStable;
     applyLED(-1);
+    stateChanged = true;  // A lights-only edge must also publish/save state.
     Serial.printf("  Wall lights: %s\n", wallLightStable ? "ON" : "OFF");
   }
   const int8_t requestedAction = (wallOpenStable == wallCloseStable) ? 0 : (wallOpenStable ? 1 : -1);
@@ -701,6 +722,7 @@ void enterServiceMode() {
 //  Topic: atea/{tenantId}/{userId}/{deviceId}/cmd
 // ══════════════════════════════════════════════════════════════
 void onMqttMessage(char* topic, byte* payload, unsigned int length) {
+  if (otaControlPaused()) return;
   Serial.printf("\n📨 CMD [%s]\n", topic);
 
   StaticJsonDocument<512> doc;
@@ -816,6 +838,9 @@ void onMqttMessage(char* topic, byte* payload, unsigned int length) {
 // ══════════════════════════════════════════════════════════════
 
 void moveZoneTo(int idx, float targetDeg) {
+  OtaMotorGuard motorGuard;
+  if (!motorGuard.locked) return;
+  if (otaControlPaused() || otaRearmWall) return;
   if (!zoneControlEnabled(idx)) return;
   if (!HARDWARE_GPIO_ENABLED) {
     Serial.printf("  SAFE MODE: Zone %d hardware command ignored\n", idx + 1);
@@ -1227,11 +1252,12 @@ void loadProvisioningState() {
 
 void publishBleStatus(const char* type, bool ok, const char* message) {
   if (!provisioningStatus) return;
-  StaticJsonDocument<256> doc;
+  StaticJsonDocument<512> doc;
   doc["type"] = type;
   doc["ok"] = ok;
   doc["message"] = message;
   doc["deviceId"] = DEVICE_ID;
+  doc["firmware"] = FIRMWARE_VERSION;
   doc["commissioned"] = deviceCommissioned;
   doc["hardwareMode"] = hardwareModeName();
   JsonArray pwmCalibration = doc.createNestedArray("lightPwmCalibration");
@@ -1240,7 +1266,7 @@ void publishBleStatus(const char* type, bool ok, const char* message) {
     calibration["offDuty"] = output.offDuty;
     calibration["fullDuty"] = output.fullDuty;
   }
-  char payload[256];
+  char payload[512];
   size_t length = serializeJson(doc, payload, sizeof(payload));
   provisioningStatus->setValue((uint8_t*)payload, length);
   provisioningStatus->notify();
@@ -1253,6 +1279,7 @@ void startBleProvisioning(bool allowCommissioned) {
   String deviceName = "ATEA-" + DEVICE_ID;
   if (!bleProvisioningInitialized) {
     BLEDevice::init(deviceName.c_str());
+    BLEDevice::setMTU(512);
     BLESecurity::setAuthenticationMode(true, false, true);
     BLESecurity::setCapability(ESP_IO_CAP_NONE);
     BLESecurity::setPassKey(true, atoi(INSTALLER_ACCESS_PIN));
@@ -1316,6 +1343,32 @@ void handleBleCommand(const String& message) {
   }
 
   const char* op = doc["op"] | "";
+  if (strcmp(op, "update") == 0) {
+    const char* pin = doc["pin"] | "";
+    if (strlen(INSTALLER_ACCESS_PIN) != 6 || strlen(pin) != 6 ||
+        strcmp(pin, INSTALLER_ACCESS_PIN) != 0) {
+      publishBleStatus("update", false, "Installer PIN required");
+      return;
+    }
+    if (!PROTOTYPE_HBRIDGE || otaControlPaused()) {
+      publishBleStatus("update", false, "Update mode is unavailable or already active");
+      return;
+    }
+    otaStartRequested.store(true);
+    return;
+  }
+  if (strcmp(op, "updateCancel") == 0) {
+    const char* pin = doc["pin"] | "";
+    if (strlen(pin) == 6 && strcmp(pin, INSTALLER_ACCESS_PIN) == 0) {
+      otaCancelRequested.store(true);
+      publishBleStatus("update", true, "Update cancellation requested");
+    } else publishBleStatus("update", false, "Installer PIN required");
+    return;
+  }
+  if (otaControlPaused()) {
+    publishBleStatus("error", false, "Controls paused during firmware update");
+    return;
+  }
   if (strcmp(op, "test") == 0 || strcmp(op, "t") == 0) {
     const char* command = doc["cmd"] | "";
     const int zoneNumber = doc["zone"] | 1;
@@ -1817,16 +1870,8 @@ void checkSerialProvisioning() {
 // ══════════════════════════════════════════════════════════════
 
 void performOTA(const char* url) {
-  Serial.printf("OTA: %s\n", url);
-  // Stop all actuators before OTA
-  for (int i = 0; i < MAX_ZONES; i++) stopZone(i);
-  if (FULL_HARDWARE_GPIO_ENABLED) digitalWrite(PIN_HEATER_RELAY, HIGH);  // Heater off
-  applyLED(-1);  // LEDs off
-  // TODO: Implement with ESP32 HTTPUpdate library
-  // #include <HTTPUpdate.h>
-  // WiFiClientSecure client;
-  // httpUpdate.update(client, url);
-  Serial.println("OTA: Add HTTPUpdate library to enable");
+  (void)url;
+  Serial.println("URL updates disabled. Use Installer Mode > Update controller.");
 }
 
 // ── Utilities ──────────────────────────────────────────────────
@@ -1950,3 +1995,4 @@ void statusBlinks(int n) {
   □ Installer handoff via app
 
 */
+
