@@ -454,6 +454,7 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
 // ══════════════════════════════════════════════════════════════
 void setup() {
   Serial.begin(115200);
+  otaMotorMutex = xSemaphoreCreateMutex();
   // Put both H-bridge inputs in the inactive state before BLE, Wi-Fi or NVS
   // setup can delay the rest of startup.
   initMotorOutputsSafe();
@@ -837,6 +838,8 @@ void onMqttMessage(char* topic, byte* payload, unsigned int length) {
 // ══════════════════════════════════════════════════════════════
 
 void moveZoneTo(int idx, float targetDeg) {
+  OtaMotorGuard motorGuard;
+  if (!motorGuard.locked) return;
   if (otaControlPaused() || otaRearmWall) return;
   if (!zoneControlEnabled(idx)) return;
   if (!HARDWARE_GPIO_ENABLED) {

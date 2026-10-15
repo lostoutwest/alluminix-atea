@@ -6,6 +6,7 @@
 #include <mbedtls/sha256.h>
 #include <mbedtls/version.h>
 #include <atomic>
+#include <freertos/semphr.h>
 
 // Activated only by an installer-authenticated BLE request. No URL downloads.
 static WebServer otaServer(80);
@@ -26,6 +27,12 @@ static uint8_t otaHeader[512];
 static String otaExpectedSha;
 static mbedtls_sha256_context otaHash;
 static constexpr const char* OTA_HARDWARE = "atea-c6-nano-hbridge-v1";
+static SemaphoreHandle_t otaMotorMutex = nullptr;
+struct OtaMotorGuard {
+  bool locked;
+  OtaMotorGuard() : locked(otaMotorMutex && xSemaphoreTake(otaMotorMutex, portMAX_DELAY) == pdTRUE) {}
+  ~OtaMotorGuard() { if (locked) xSemaphoreGive(otaMotorMutex); }
+};
 
 bool otaControlPaused() {
   return otaSession || otaStartRequested.load();
@@ -232,7 +239,12 @@ bool serviceWirelessUpdate() {
   if (otaStartRequested.load()) {
     otaSession = true;
     otaStartRequested.store(false);
-    for (int i = 0; i < MAX_ZONES; ++i) stopZone(i);
+    {
+      // Wait for an already-running BLE move command before stopping outputs.
+      // It must never resume from its direction-change delay after this stop.
+      OtaMotorGuard motorGuard;
+      for (int i = 0; i < MAX_ZONES; ++i) stopZone(i);
+    }
     sys.heaterOn = false; applyHeater();
     mqtt.disconnect(); wifiClient.stop();
     otaCancelRequested.store(false);
@@ -261,7 +273,7 @@ void confirmWirelessBoot() {
 #if defined(CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE) && CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE
   static bool confirmed = false;
   if (confirmed || millis() < 10000UL) return;
-  if (PROTOTYPE_HBRIDGE && !prototypeMotorTimer) return;
+  if (PROTOTYPE_HBRIDGE && (!prototypeMotorTimer || !otaMotorMutex)) return;
   if (esp_ota_mark_app_valid_cancel_rollback() == ESP_OK) confirmed = true;
 #endif
 }
