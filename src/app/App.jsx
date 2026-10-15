@@ -5,6 +5,7 @@
 // ═══════════════════════════════════════════════════════════
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import FirmwareUpdatePanel from './FirmwareUpdatePanel.jsx';
 import { App as CapacitorApp } from '@capacitor/app';
 import { controlTick, cancelControlTick } from './controlHaptics.js';
 import { Capacitor, registerPlugin } from '@capacitor/core';
@@ -1372,7 +1373,7 @@ function InstallerApp({onBack}) {
   const diagnosticRows=[
     {l:"Connection",v:deviceState.connectionError||deviceState.connection,c:wifiOk?"#22c55e":deviceState.connection==="error"?"#f87171":C.textMid},
     {l:"Device",v:deviceState.deviceId||bleState.lastMessage?.deviceId||"Not reported"},
-    {l:"Firmware",v:deviceState.firmware||"Not reported"},
+    {l:"Firmware",v:bleState.lastMessage?.firmware||deviceState.firmware||"Not reported"},
     {l:"Hardware",v:hardwareMode||"Not reported"},
     {l:"Wi-Fi signal",v:typeof deviceState.rssi==="number"?`${deviceState.rssi} dBm`:"Not reported"},
     {l:"Uptime",v:uptimeLabel},
@@ -1525,6 +1526,7 @@ function InstallerApp({onBack}) {
             </>}
             <div style={{marginTop:16}}>
               <InfoCard title="Live controller diagnostics" color={wifiOk?"#22c55e":"#c4a87a"} rows={diagnosticRows}/>
+              <FirmwareUpdatePanel connected={bleConnected}/>
             </div>
           </div>
         )}
@@ -1753,3 +1755,4 @@ function GS(){return<style>{`
   .target-center-hit:focus{outline:none;}
   .target-center-hit:active{background:rgba(196,168,122,.12);box-shadow:inset 0 0 0 2px rgba(196,168,122,.72),0 0 18px rgba(196,168,122,.22);transform:translate(-50%,-50%) scale(.94);}
 `}</style>;}
+
