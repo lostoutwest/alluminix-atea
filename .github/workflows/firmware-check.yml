@@ -24,4 +24,18 @@ jobs:
         run: |
           cp firmware/include/secrets.device.example.h firmware/include/secrets.device.h
           python -m platformio run -d firmware -e esp32c6_nano_hbridge
+          python firmware/scripts/package_ota.py
+      - name: Report bootloader rollback configuration
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          headers = Path.home().joinpath(".platformio/packages").glob("framework-arduinoespressif32-libs/esp32c6/**/sdkconfig.h")
+          for header in headers:
+              text = header.read_text()
+              enabled = "#define CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE 1" in text
+              print(f"C6 precompiled framework rollback configured: {enabled}")
+              break
+          else:
+              print("C6 rollback configuration could not be located; do not assume enabled")
+          PY
       # Deliberately do not publish example-credential binaries as releases.
