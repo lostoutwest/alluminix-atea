@@ -110,17 +110,17 @@ static const char OTA_PAGE[] PROGMEM = R"ATEA(
 <button id="upload" disabled>Install firmware</button><progress id="progress" max="100" value="0"></progress>
 <p id="message" role="status"></p><button id="cancel">Finish / cancel update mode</button>
 <script>
-let token=location.hash.slice(1);history.replaceState(null,'',location.pathname);
+let token=location.hash.slice(1),uploadRequest=null;history.replaceState(null,'',location.pathname);
 const $=id=>document.getElementById(id);$('code').value=token;
 async function connect(){token=$('code').value.trim();try{const r=await fetch('/api/status',{headers:{'X-Atea-Token':token}});const s=await r.json();if(!r.ok)throw Error(s.error);$('identity').textContent=s.deviceId+' · '+s.firmware;$('message').textContent=s.maxFirmwareBytes?'Ready. '+(s.rollbackEnabled?'Bootloader rollback configured; bench verification still required.':'Automatic rollback is not enabled in this bootloader. USB recovery may be needed for a faulty build.'):'This controller needs the initial USB installation with OTA partitions.';$('upload').disabled=!s.ready||!s.maxFirmwareBytes;}catch(e){$('message').textContent=e.message;}}
 $('connect').onclick=connect;if(token)connect();
 $('upload').onclick=()=>{const f=$('file').files[0];if(!f){$('message').textContent='Choose the .atea package first.';return;}if(!confirm('Stop controls and install this firmware? Keep controller power on.'))return;
-const xhr=new XMLHttpRequest();xhr.open('POST','/api/update');xhr.setRequestHeader('X-Atea-Token',token);xhr.timeout=300000;
+const xhr=new XMLHttpRequest();uploadRequest=xhr;xhr.open('POST','/api/update');xhr.setRequestHeader('X-Atea-Token',token);xhr.timeout=300000;
 xhr.upload.onprogress=e=>{if(e.lengthComputable)$('progress').value=100*e.loaded/e.total;};
-xhr.onload=()=>{let r;try{r=JSON.parse(xhr.responseText);}catch{r={error:'Unexpected controller response.'};}$('message').textContent=xhr.status===200?'Firmware verified. Controller is restarting. Reconnect to normal Wi-Fi and confirm the new version in the app.':r.error;$('upload').disabled=xhr.status===200;};
-xhr.onerror=()=>{$('message').textContent='Connection lost. Reconnect to the controller and check its firmware version before retrying.';$('upload').disabled=false;};
+xhr.onload=()=>{uploadRequest=null;let r;try{r=JSON.parse(xhr.responseText);}catch{r={error:'Unexpected controller response.'};}$('message').textContent=xhr.status===200?'Firmware verified. Controller is restarting. Reconnect to normal Wi-Fi and confirm the new version in the app.':r.error;$('upload').disabled=xhr.status===200;};
+xhr.onerror=()=>{uploadRequest=null;$('message').textContent='Connection lost. Reconnect to the controller and check its firmware version before retrying.';$('upload').disabled=false;};
 xhr.ontimeout=xhr.onerror;const form=new FormData();form.append('firmware',f);$('upload').disabled=true;$('message').textContent='Uploading…';xhr.send(form);};
-$('cancel').onclick=async()=>{try{const r=await fetch('/api/cancel',{method:'POST',headers:{'X-Atea-Token':token}});$('message').textContent=r.ok?'Update mode closed. Release roof buttons before using controls.':'Unable to close update mode.';}catch{$('message').textContent='Connection closed. Check the app before using controls.';}};
+$('cancel').onclick=async()=>{if(uploadRequest){uploadRequest.abort();uploadRequest=null;}try{const r=await fetch('/api/cancel',{method:'POST',headers:{'X-Atea-Token':token}});$('message').textContent=r.ok?'Update mode closed. Release roof buttons before using controls.':'Unable to close update mode.';}catch{$('message').textContent='Connection closed. Check the app before using controls.';}};
 </script></html>
 )ATEA";
 

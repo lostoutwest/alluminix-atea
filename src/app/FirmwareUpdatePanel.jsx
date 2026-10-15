@@ -41,6 +41,7 @@ export default function FirmwareUpdatePanel({ connected }) {
         <input type="password" inputMode="numeric" autoComplete="off" maxLength={6} value={pin} onChange={e => setPin(e.target.value.replace(/\D/g, ''))} style={{ display: 'block', width: '100%', boxSizing: 'border-box', padding: 12, marginTop: 7 }} />
       </label>
       <button type="button" disabled={!connected || busy || pin.length !== 6} onClick={start} style={button}>{busy ? 'Preparing…' : 'Update controller'}</button>
+      <button type="button" disabled={!connected || busy || pin.length !== 6} onClick={cancel} style={button}>Close an existing update session</button>
       {!connected && <p style={{ fontSize: 12 }}>Connect to the control box over Bluetooth first.</p>}
     </> : <>
       <ol style={{ paddingLeft: 20, lineHeight: 1.7, fontSize: 13 }}>
