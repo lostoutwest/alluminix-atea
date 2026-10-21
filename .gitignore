@@ -34,3 +34,9 @@ android/local.properties
 *.njsproj
 *.sln
 *.sw?
+
+# Generated Python and device-specific release packages
+__pycache__/
+*.py[cod]
+firmware/*.atea
+firmware/*.bin

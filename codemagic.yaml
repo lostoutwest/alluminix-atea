@@ -23,6 +23,7 @@ workflows:
         script: |
           missing=0
           for name in \
+            VITE_INSTALLER_ACCESS_PIN \
             VITE_MQTT_URL \
             VITE_MQTT_USERNAME \
             VITE_MQTT_PASSWORD \
@@ -93,6 +94,7 @@ workflows:
         script: |
           missing=0
           for name in \
+            VITE_INSTALLER_ACCESS_PIN \
             VITE_MQTT_URL \
             VITE_MQTT_USERNAME \
             VITE_MQTT_PASSWORD \

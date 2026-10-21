@@ -51,7 +51,7 @@ class MqttDeviceService {
     if (!environment.url) {
       this.patchState({
         connection: "unconfigured",
-        connectionError: "Set VITE_MQTT_URL to connect this app to a device.",
+        connectionError: "Cloud access is not configured in this app. Use Bluetooth for local setup.",
       });
       return;
     }
@@ -70,6 +70,7 @@ class MqttDeviceService {
     this.connectPromise = new Promise<void>((resolve, reject) => {
       const topicBase = `atea/${environment.tenantId}/${environment.userId}/${environment.deviceId}`;
       const client = mqtt.connect(environment.url!, {
+        queueQoSZero: false,
         username: environment.username || undefined,
         password: environment.password || undefined,
         clientId: `atea-app-${environment.deviceId}-${crypto.randomUUID()}`,
@@ -183,7 +184,7 @@ class MqttDeviceService {
     this.patchState({ connection: "offline" });
   }
 
-  async send(command: DeviceCommand) {
+  async send(command: DeviceCommand, options: { live?: boolean } = {}) {
     const client = this.client;
     if (!client?.connected) {
       throw new Error("The ESP32 is not connected.");
@@ -193,7 +194,9 @@ class MqttDeviceService {
     const topic = `atea/${environment.tenantId}/${environment.userId}/${environment.deviceId}/cmd`;
 
     await new Promise<void>((resolve, reject) => {
-      client.publish(topic, JSON.stringify(command), { qos: 1 }, (error) => {
+      // Slider previews can be replaced by newer levels; final values remain QoS 1.
+      const preview = options.live && command.cmd === "led" && command.brightness !== undefined;
+      client.publish(topic, JSON.stringify(command), { qos: preview ? 0 : 1, retain: false }, (error) => {
         if (error) reject(error);
         else resolve();
       });

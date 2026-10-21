@@ -5,6 +5,7 @@
 // ═══════════════════════════════════════════════════════════
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { createLiveDimmer } from './liveDimmer.js';
 import FirmwareUpdatePanel from './FirmwareUpdatePanel.jsx';
 import { App as CapacitorApp } from '@capacitor/app';
 import { controlTick, cancelControlTick } from './controlHaptics.js';
@@ -473,8 +474,23 @@ function HomeownerApp({tenant, userName, onLogout, onInstaller, initialShowcase=
 
   const notify = useCallback((msg)=>{setToast(msg);setTimeout(()=>setToast(null),2600);},[]);
 
+  const dimmerRef = useRef(null);
+  useEffect(()=>{
+    const dimmer=createLiveDimmer(
+      (command,final)=>bleProvisioningService.supportsLiveBrightness()
+        ? bleProvisioningService.sendLiveBrightness(command.brightness)
+        : mqttDeviceService.send(command,{live:!final}),
+      error=>notify(error.message),
+    );
+    dimmerRef.current=dimmer;
+    return ()=>{dimmer.dispose();dimmerRef.current=null;};
+  },[notify]);
   const sendDeviceCommand = useCallback((command)=>{
-    void mqttDeviceService.send(command).catch((error)=>notify(error.message));
+    if(command.cmd==="led"||command.cmd==="scene")dimmerRef.current?.cancel();
+    const request=command.cmd==="led"&&bleProvisioningService.isConnected()
+      ? bleProvisioningService.sendInstallerTest(command)
+      : mqttDeviceService.send(command);
+    void request.catch((error)=>notify(error.message));
   },[notify]);
 
   const syncSchedules=useCallback(async(items)=>{
@@ -518,7 +534,7 @@ function HomeownerApp({tenant, userName, onLogout, onInstaller, initialShowcase=
     if(position){setAngle(position.angle);lastARef.current=position.angle;}
     if(selectedZone)setMoving(Boolean(selectedZone.moving));
     if(typeof deviceState.ledOn==="boolean")setLedOn(deviceState.ledOn);
-    if(typeof deviceState.brightness==="number")setBri(Math.round((deviceState.brightness/255)*100));
+    if(typeof deviceState.brightness==="number"&&dimmerRef.current?.acceptsStatus(deviceState.brightness))setBri(Math.round((deviceState.brightness/255)*100));
     if(Number.isFinite(deviceState.ledR)&&Number.isFinite(deviceState.ledG)&&Number.isFinite(deviceState.ledB))setLedColor({r:deviceState.ledR,g:deviceState.ledG,b:deviceState.ledB});
     if(typeof deviceState.heaterOn==="boolean")setHOn(deviceState.heaterOn);
     if(typeof deviceState.heaterTarget==="number")setHTemp(deviceState.heaterTarget);
@@ -560,7 +576,12 @@ function HomeownerApp({tenant, userName, onLogout, onInstaller, initialShowcase=
   useEffect(()=>()=>{if(moveTimerRef.current)clearInterval(moveTimerRef.current);},[]);
 
   const setLighting=(next)=>{setLedOn(next);sendDeviceCommand({cmd:"led",zone:locked?undefined:zone+1,on:next});};
-  const setBrightness=(next)=>{setBri(next);sendDeviceCommand({cmd:"led",zone:locked?undefined:zone+1,brightness:Math.round(next*2.55)});};
+  const setBrightness=(next,final=false)=>{
+    const value=Math.max(0,Math.min(100,next));
+    setBri(value);
+    dimmerRef.current?.set({cmd:"led",zone:locked?undefined:zone+1,brightness:Math.round(value*2.55)},final);
+  };
+  useEffect(()=>{dimmerRef.current?.cancel();},[zone,locked,screen,deviceState.connection]);
   const runShowcaseScene=useCallback((nextScene)=>{
     const target=deviceState.hardwareMode==="prototype-hbridge"?nextScene.benchRoof:nextScene.roof;
     setAS(nextScene.sceneId);setLedOn(nextScene.light>0);setBri(nextScene.light);
@@ -872,10 +893,10 @@ function AccessoriesScreen({ledOn,setLedOn,brightness,setBri,ledColor,previewLed
           {ledOn&&(
             <>
               <div style={{display:"flex",justifyContent:"space-between",fontSize:12,color:C.textDim,marginBottom:8}}><span>Brightness</span><span style={{color:C.bronze}}>{brightness}%</span></div>
-              <input className="atea-range" aria-label="Lighting brightness" type="range" min={0} max={100} value={brightness} onChange={event=>setBri(+event.target.value)} style={{width:"100%",marginBottom:14,"--range-progress":`${brightness}%`}}/>
+              <input className="atea-range" aria-label="Lighting brightness" type="range" min={0} max={100} value={brightness} onChange={event=>setBri(+event.target.value)} onPointerUp={event=>setBri(+event.currentTarget.value,true)} onPointerCancel={event=>setBri(+event.currentTarget.value,true)} onKeyUp={event=>setBri(+event.currentTarget.value,true)} onBlur={event=>setBri(+event.currentTarget.value,true)} style={{width:"100%",marginBottom:14,"--range-progress":`${brightness}%`}}/>
               <div style={{display:"flex",gap:6}}>
                 {[20,40,60,80,100].map(b=>(
-                  <button key={b} onClick={()=>setBri(b)} style={{flex:1,padding:"9px 2px",background:brightness===b?C.surface2:"transparent",border:`1px solid ${brightness===b?C.bronzeDim:C.border}`,borderRadius:10,color:brightness===b?C.bronze:C.textDim,fontSize:12,cursor:"pointer",fontFamily:"inherit",transition:"all 0.15s"}}>{b}%</button>
+                  <button key={b} onClick={()=>setBri(b,true)} style={{flex:1,padding:"9px 2px",background:brightness===b?C.surface2:"transparent",border:`1px solid ${brightness===b?C.bronzeDim:C.border}`,borderRadius:10,color:brightness===b?C.bronze:C.textDim,fontSize:12,cursor:"pointer",fontFamily:"inherit",transition:"all 0.15s"}}>{b}%</button>
                 ))}
               </div>
             </>
@@ -1001,7 +1022,7 @@ function ColourWheelSheet({color,brightness,onBrightness,onPreview,onCommit,onCl
         <span aria-hidden="true" style={{position:"absolute",left:markerX,top:markerY,width:25,height:25,borderRadius:"50%",transform:"translate(-50%,-50%)",border:"3px solid white",background:`rgb(${draft.r},${draft.g},${draft.b})`,boxShadow:"0 3px 12px rgba(0,0,0,.65)",pointerEvents:"none"}}/>
       </div>
       <div style={{display:"flex",justifyContent:"space-between",fontSize:12,color:C.textDim,marginBottom:8}}><span>Brightness</span><span style={{color:C.bronze}}>{brightness}%</span></div>
-      <input className="atea-range" aria-label="Colour brightness" type="range" min={0} max={100} value={brightness} onChange={event=>onBrightness(+event.target.value)} style={{width:"100%",marginBottom:18,"--range-progress":`${brightness}%`}}/>
+      <input className="atea-range" aria-label="Colour brightness" type="range" min={0} max={100} value={brightness} onChange={event=>onBrightness(+event.target.value)} onPointerUp={event=>onBrightness(+event.currentTarget.value,true)} onPointerCancel={event=>onBrightness(+event.currentTarget.value,true)} onKeyUp={event=>onBrightness(+event.currentTarget.value,true)} onBlur={event=>onBrightness(+event.currentTarget.value,true)} style={{width:"100%",marginBottom:18,"--range-progress":`${brightness}%`}}/>
       <div style={{display:"grid",gridTemplateColumns:"repeat(5,1fr)",gap:9}}>{presets.map(p=><button key={p.name} aria-label={`${p.name} light`} onClick={()=>choose(p.rgb)} style={{height:54,borderRadius:14,border:"2px solid rgba(255,255,255,.16)",background:`rgb(${p.rgb.r},${p.rgb.g},${p.rgb.b})`,boxShadow:"inset 0 0 0 1px rgba(0,0,0,.12)",cursor:"pointer"}}/>)}</div>
     </section>
   </div>;
@@ -1300,6 +1321,7 @@ function InstallerApp({onBack}) {
   const [rgbOn,setRgbOn]=useState(false);
   const [wifiName,setWifiName]=useState("");
   const [wifiPassword,setWifiPassword]=useState("");
+  const [localSetup,setLocalSetup]=useState(false);
   const [showWifiPassword,setShowWifiPassword]=useState(false);
   const [provisioningBusy,setProvisioningBusy]=useState(false);
   const [calibration,setCalibration]=useState({});
@@ -1395,7 +1417,7 @@ function InstallerApp({onBack}) {
   };
 
   const STEPS=["Connect","Zones","Safety","Travel Test","WiFi","Signoff"];
-  const canNext=()=>{if(step===0)return bleConnected;if(step===4)return wifiOk;return true;};
+  const canNext=()=>{if(step===0)return bleConnected;if(step===4)return wifiOk||localSetup;return true;};
   const enabled=zones.filter(z=>z.on);
   const stopCommissioningMotion=()=>{
     const zoneNumbers=zones.flatMap((zone,index)=>zone.on?[index+1]:[]);
@@ -1462,11 +1484,21 @@ function InstallerApp({onBack}) {
     }catch(error){notify(error instanceof Error?error.message:"Wi-Fi provisioning failed");}
     finally{setProvisioningBusy(false);}
   };
+  const checkControllerWifi=async()=>{
+    setProvisioningBusy(true);
+    try{
+      if(!bleProvisioningService.isConnected()) await bleProvisioningService.connect(rememberedDevice?.deviceId);
+      const result=await bleProvisioningService.requestStatus();
+      notify(result.wifiConnected===true?"Controller Wi-Fi connected":result.wifiConnected===false?"Controller Wi-Fi offline":result.message);
+    }catch(error){notify(error instanceof Error?error.message:"Could not check controller Wi-Fi");}
+    finally{setProvisioningBusy(false);}
+  };
   const completeHandoff=async()=>{
+    if(!(wifiOk||localSetup)){notify("Verify cloud access or choose local setup first");return;}
     setProvisioningBusy(true);
     try{
       if(bleState.status!=="connected") await bleProvisioningService.connect(rememberedDevice?.deviceId);
-      const result=await bleProvisioningService.handoff();
+      const result=await bleProvisioningService.handoff(localSetup);
       notify(result.message);
       window.setTimeout(leaveInstaller,900);
     }catch(error){notify(error instanceof Error?error.message:"Handoff failed");}
@@ -1651,7 +1683,7 @@ function InstallerApp({onBack}) {
         {/* Step 4 - WiFi */}
         {step===4&&(
           <div style={{animation:"fadeUp 0.3s ease"}}>
-            <IH title="Homeowner WiFi" sub="Send the home network directly to the control box over Bluetooth"/>
+            <IH title="Homeowner WiFi" sub="Optional: send Wi-Fi settings over Bluetooth, or finish local setup"/>
             <div style={{background:"#1a1917",border:"1px solid #2a2826",borderRadius:14,padding:"16px",marginBottom:12}}>
               <label style={{fontSize:10,color:C.textDim,display:"block",marginBottom:7}}>WI-FI NETWORK NAME</label>
               <input value={wifiName} onChange={event=>setWifiName(event.target.value)} autoCapitalize="none" autoCorrect="off" placeholder="Home WiFi" style={{...iSty,marginBottom:10}}/>
@@ -1662,19 +1694,22 @@ function InstallerApp({onBack}) {
               </div>
               <div style={{fontSize:10,color:C.textDim,lineHeight:1.6,marginBottom:12}}>The password is sent to this ESP32 only, cleared from the form immediately, and is never stored by the app.</div>
               <button onClick={provisionWifi} disabled={provisioningBusy||!wifiName.trim()} style={{...iBtn("#0ea5e9"),opacity:wifiName.trim()?1:.45}}>Send WiFi to Control Box</button>
-              <button onClick={()=>void mqttDeviceService.connect().catch(error=>notify(error.message))} style={{...iBtn("#22c55e"),marginTop:9}}>Verify WiFi & Cloud</button>
+              <button onClick={checkControllerWifi} disabled={provisioningBusy} style={{...iBtn("#22c55e"),marginTop:9}}>Check Controller Wi-Fi</button>
+              {import.meta.env.VITE_MQTT_URL?.trim()&&<button onClick={()=>void mqttDeviceService.connect().catch(error=>notify(error.message))} style={{...iBtn("#22c55e"),marginTop:9}}>Verify Cloud Connection</button>}
+              <button onClick={()=>{setLocalSetup(true);setStep(5);}} disabled={provisioningBusy} style={{...iBtn("#c4a87a"),marginTop:9}}>Continue with Local Setup</button>
+              <p style={{fontSize:11,color:C.textMid,lineHeight:1.6}}>Local setup uses Bluetooth and wall switches. Cloud access is optional and remains unverified until connected.</p>
             </div>
             {wifiOk&&<InfoCard rows={[{l:"Device",v:"● Online",c:"#22c55e"},{l:"MQTT",v:"● Connected",c:"#22c55e"},{l:"Signal",v:typeof deviceState.rssi==="number"?`${deviceState.rssi} dBm`:"Unknown",c:C.textMid},{l:"Presence",v:"Retained + last will",c:"#a855f7"}]}/>} 
-            {deviceState.connectionError&&<div style={{color:"#f87171",fontSize:10,lineHeight:1.5,marginTop:10}}>{deviceState.connectionError}</div>}
+            {import.meta.env.VITE_MQTT_URL?.trim()&&deviceState.connectionError&&<div style={{color:"#f87171",fontSize:10,lineHeight:1.5,marginTop:10}}>{deviceState.connectionError}</div>}
           </div>
         )}
         {/* Step 5 - Signoff */}
         {step===5&&(
           <div style={{animation:"fadeUp 0.3s ease"}}>
             <IH title="Installation Complete" sub="Review · lock installer settings · hand off"/>
-            <InfoCard title="✓ Summary" color="#22c55e" rows={[{l:"Device",v:deviceState.deviceId||bleState.lastMessage?.deviceId||"Not connected"},{l:"Active Zones",v:enabledZoneOptions(zones).map(z=>z.name).join(", ")||"None"},{l:"Wind Sensor",v:windOn?`On · ${windThr}km/h`:"Not installed"},{l:"Rain Sensor",v:"Active · auto-close"},{l:"Heater",v:heaterOn?"Bromac 230V":"Disabled"},{l:"Warm white",v:warmWhiteOn?"Installed":"Disabled"},{l:"RGB colour",v:rgbOn?"Installed":"Disabled"},{l:"WiFi",v:wifiOk?"Connected":"⚠ Not verified"},{l:"Cloud",v:wifiOk?"Atea · Live":"Offline"}]}/>
+            <InfoCard title="✓ Summary" color="#22c55e" rows={[{l:"Device",v:deviceState.deviceId||bleState.lastMessage?.deviceId||"Not connected"},{l:"Active Zones",v:enabledZoneOptions(zones).map(z=>z.name).join(", ")||"None"},{l:"Wind Sensor",v:windOn?`On · ${windThr}km/h`:"Not installed"},{l:"Rain Sensor",v:"Active · auto-close"},{l:"Heater",v:heaterOn?"Bromac 230V":"Disabled"},{l:"Warm white",v:warmWhiteOn?"Installed":"Disabled"},{l:"RGB colour",v:rgbOn?"Installed":"Disabled"},{l:"WiFi",v:bleState.lastMessage?.wifiConnected||wifiOk?"Connected":"Not verified"},{l:"Cloud",v:wifiOk?"Atea · Live":"Offline"}]}/>
             <div style={{background:"#0b2114",border:"1px solid #22c55e66",borderRadius:12,padding:"13px 14px",marginTop:12,fontSize:11,color:"#86efac",lineHeight:1.6,display:"flex",gap:9,alignItems:"flex-start",fontWeight:600}}><IconShieldCheck size={22} stroke={1.8} color="#4ade80"/><span>INSTALLER SETTINGS LOCKED<br/><span style={{fontSize:10,fontWeight:400,color:"#86efac"}}>Homeowner can only rename zones and control devices.</span></span></div>
-            <button onClick={completeHandoff} disabled={!wifiOk||provisioningBusy} style={{...iBtn("#22c55e"),color:"#86efac",fontWeight:500,marginTop:14,opacity:wifiOk?1:.45}}>Lock Setup & Hand Off</button>
+            <button onClick={completeHandoff} disabled={!(wifiOk||localSetup)||provisioningBusy} style={{...iBtn("#22c55e"),color:"#86efac",fontWeight:500,marginTop:14,opacity:(wifiOk||localSetup)?1:.45}}>Lock Setup & Hand Off</button>
             <button onClick={leaveInstaller} style={{width:"100%",marginTop:10,padding:"13px",background:"transparent",border:`1px solid ${C.border}`,borderRadius:12,color:C.textDim,fontSize:12,cursor:"pointer",fontFamily:"inherit"}}>Back to Login</button>
           </div>
         )}

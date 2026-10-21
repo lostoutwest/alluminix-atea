@@ -230,6 +230,7 @@ void otaBleReply(bool ok, const char* message) {
 void closeWirelessUpdate() {
   otaFail("Session closed");
   otaServer.stop(); WiFi.softAPdisconnect(true);
+  otaStartRequested=false;
   otaSession = false; otaToken = ""; otaPassword = "";
   otaRearmWall = true;
   wallAction = 0;
@@ -237,8 +238,11 @@ void closeWirelessUpdate() {
 }
 bool serviceWirelessUpdate() {
   if (otaStartRequested.load()) {
+    if(otaCancelRequested.exchange(false)) {
+      closeWirelessUpdate(); otaBleReply(false,"Update cancelled"); return true;
+    }
     otaSession = true;
-    otaStartRequested.store(false);
+
     {
       // Wait for an already-running BLE move command before stopping outputs.
       // It must never resume from its direction-change delay after this stop.
@@ -246,7 +250,9 @@ bool serviceWirelessUpdate() {
       for (int i = 0; i < MAX_ZONES; ++i) stopZone(i);
     }
     sys.heaterOn = false; applyHeater();
-    mqtt.disconnect(); wifiClient.stop();
+    // Worker owns the socket. Wait without blocking the control loop for it to pause.
+    if (!networkPaused.load()) return true;
+    otaStartRequested.store(false);
     otaCancelRequested.store(false);
     otaToken = otaRandomHex(16); otaPassword = otaRandomHex(8);
     otaSsid = "ATEA-Update-" + String((uint32_t)ESP.getEfuseMac(), HEX);
