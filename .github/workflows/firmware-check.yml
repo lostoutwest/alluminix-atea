@@ -25,6 +25,7 @@ jobs:
           cp firmware/include/secrets.device.example.h firmware/include/secrets.device.h
           python -m platformio run -d firmware -e esp32c6_nano_hbridge
           python firmware/scripts/package_ota.py
+          python firmware/test/test_network_controls.py
       - name: Report bootloader rollback configuration
         run: |
           python - <<'PY'

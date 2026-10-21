@@ -1,3 +1,7 @@
+> Android/C6 at Stoke is the installation baseline. iOS is retained but has not
+> been rebuilt or physically accepted in this cleanup. Configure a six-digit
+> `VITE_INSTALLER_ACCESS_PIN` in your ignored environment settings before building.
+
 # Atea Automation iOS build
 
 The Capacitor iOS project contains the same restored UI and supplied Alluminix splash artwork as Android.

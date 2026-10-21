@@ -39,7 +39,7 @@ def make_package(image: bytes, version: str) -> bytes:
 
 
 def main():
-    source = (ROOT / "src/main.ino").read_text()
+    source = (ROOT / "src/main.ino").read_text(encoding="utf-8")
     version = re.search(r'#define FIRMWARE_VERSION\s+"([^"]+)"', source)[1]
     image_path = ROOT / ".pio/build/esp32c6_nano_hbridge/firmware.bin"
     package = make_package(image_path.read_bytes(), version)

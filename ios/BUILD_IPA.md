@@ -1,3 +1,7 @@
+> Android/C6 at Stoke is the installation baseline. iOS is retained but has not
+> been rebuilt or physically accepted in this cleanup. Configure a six-digit
+> `VITE_INSTALLER_ACCESS_PIN` in your ignored environment settings before building.
+
 # Build the Atea iOS IPA
 
 The iOS project is generated and synchronized with the current web app. A signed IPA must be archived on macOS with Xcode because Apple's iOS SDK and signing tools are not available on Windows.

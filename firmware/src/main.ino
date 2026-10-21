@@ -104,7 +104,7 @@
 #include "secrets.device.h"
 
 // ── DEVICE IDENTITY ────────────────────────────────────────────
-#define FIRMWARE_VERSION    "v1.1.0-ota"
+#define FIRMWARE_VERSION    "v1.2.1-local"
 #define HARDWARE_REV        "r1"
 #define MAX_ZONES           4
 #define MAX_SCHEDULES       8
@@ -396,6 +396,7 @@ void applyScene(const char* sceneId, JsonDocument* overrides = nullptr);
 void IRAM_ATTR windISR();
 void stopZone(int idx);
 void applyHeater();
+#include "atea_network.h"
 #include "atea_ota.h"
 
 class ProvisioningServerCallbacks : public BLEServerCallbacks {
@@ -409,7 +410,7 @@ class ProvisioningServerCallbacks : public BLEServerCallbacks {
 class ProvisioningCommandCallbacks : public BLECharacteristicCallbacks {
   void onWrite(BLECharacteristic* characteristic) override {
     String raw = characteristic->getValue();
-    if (raw.length() > 0) handleBleCommand(raw);
+    if (raw.length() > 0) enqueueControl(raw.c_str(),raw.length(),true);
   }
 };
 
@@ -531,8 +532,8 @@ void setup() {
   mqtt.setServer(MQTT_HOST, MQTT_PORT);
   mqtt.setCallback(onMqttMessage);
   mqtt.setBufferSize(3072);
-  connectMQTT();
-
+  mqtt.setSocketTimeout(2);
+  wifiClient.setHandshakeTimeout(5);
   loadSchedules();
 
   // Apply saved state to hardware
@@ -544,6 +545,7 @@ void setup() {
   Serial.println("ATEA C6 NANO READY: LED MOSFET PWM=GPIO6; USB serial=115200");
 #endif
   statusBlinks(3);
+  if (!initNetworkWorker()) Serial.println("Network worker unavailable; local switches remain active");
 }
 
 // ══════════════════════════════════════════════════════════════
@@ -551,7 +553,11 @@ void setup() {
 // ══════════════════════════════════════════════════════════════
 void loop() {
   unsigned long now = millis();
-  if (serviceWirelessUpdate()) return;
+  if (serviceWirelessUpdate()) {
+    if(controlQueue && stopQueue) processControlMessages();
+    delay(1);
+    return;
+  }
   confirmWirelessBoot();
 
   if (pendingProvisioningRestart > 0 && now >= pendingProvisioningRestart) {
@@ -562,19 +568,13 @@ void loop() {
   checkSerialProvisioning();
   checkServiceButton(now);
 
-  // ── MQTT keepalive ──
-  maintainWiFi(now);
-  if (!mqtt.connected()) {
-    if (now - lastMqttRetry > 5000) {
-      lastMqttRetry = now;
-      connectMQTT();
-    }
-  }
-  mqtt.loop();
-
-  // Controller-side routines continue to run while the phone is closed.
+  // Physical controls always run before queued app commands. No TLS/socket work here.
+  const int8_t previousWallAction=wallAction;
+  checkWallControls(millis());
+  if(wallAction!=previousWallAction) localMotionBarrierAt=millis();
+  if(controlQueue && stopQueue) processControlMessages();
   runSchedules();
-  checkWallControls(now);
+  if(networkRefresh.exchange(false)) stateChanged=true;
 
   // ── Sensor read every 5s ──
   if (FULL_HARDWARE_GPIO_ENABLED && now - lastSensorRead > 5000) {
@@ -611,12 +611,18 @@ void loop() {
     lastStatePublish = now;
     stateChanged = false;
     publishState();
-    if (changed) saveState();
+    if (changed) markPersistenceDirty();
   }
+
+  // Save once after controls settle; never write flash while a roof is moving.
+  if(persistenceDirty && !roofMoving && millis()-persistenceChangedAt>=1500UL) {
+    saveState(); persistenceDirty=false;
+  }
+  delay(1); // Allow network/radio tasks to run on the single-core C6.
 
   // ── Status LED ──
   if (HARDWARE_GPIO_ENABLED) {
-    if (mqtt.connected()) {
+    if (cloudOnline.load()) {
       if (PIN_STATUS_LED >= 0) digitalWrite(PIN_STATUS_LED, (now / 2000) % 2);  // Slow blink
     } else {
       if (PIN_STATUS_LED >= 0) digitalWrite(PIN_STATUS_LED, (now / 200) % 2);   // Fast blink
@@ -712,7 +718,7 @@ void enterServiceMode() {
   prefs.end();
 
   deviceCommissioned = false;
-  mqtt.disconnect();
+  networkDisconnect=true;
   Serial.println("Service mode enabled; Wi-Fi/cloud settings cleared and BLE setup will reopen");
   pendingProvisioningRestart = millis() + 750;
 }
@@ -721,7 +727,7 @@ void enterServiceMode() {
 //  MQTT MESSAGE HANDLER
 //  Topic: atea/{tenantId}/{userId}/{deviceId}/cmd
 // ══════════════════════════════════════════════════════════════
-void onMqttMessage(char* topic, byte* payload, unsigned int length) {
+void processMqttCommand(char* topic, byte* payload, unsigned int length) {
   if (otaControlPaused()) return;
   Serial.printf("\n📨 CMD [%s]\n", topic);
 
@@ -1219,10 +1225,11 @@ void publishState() {
     z["travelMs"] = zones[i].timedTravelMs;
   }
 
-  char buf[3072];
-  serializeJson(doc, buf);
-  mqtt.publish(TOPIC_STATE.c_str(), buf, true);  // retained=true
-  Serial.println("  ↑ State published");
+  if(networkStateQueue) {
+    NetworkSnapshot snapshot{};
+    serializeJson(doc,snapshot.payload,sizeof(snapshot.payload));
+    xQueueOverwrite(networkStateQueue,&snapshot);
+  }
 }
 
 void publishSensors() {
@@ -1234,9 +1241,11 @@ void publishSensors() {
   doc["wind"]      = sensors.windSpeedKmh;
   doc["rssi"]      = WiFi.RSSI();
 
-  char buf[256];
-  serializeJson(doc, buf);
-  mqtt.publish(TOPIC_SENSOR.c_str(), buf);
+  if(networkSensorQueue) {
+    NetworkSnapshot snapshot{};
+    serializeJson(doc,snapshot.payload,sizeof(snapshot.payload));
+    xQueueOverwrite(networkSensorQueue,&snapshot);
+  }
 }
 
 // ═════════════════════════════════════════════════════════════
@@ -1252,13 +1261,16 @@ void loadProvisioningState() {
 
 void publishBleStatus(const char* type, bool ok, const char* message) {
   if (!provisioningStatus) return;
-  StaticJsonDocument<512> doc;
+  StaticJsonDocument<768> doc;
   doc["type"] = type;
   doc["ok"] = ok;
   doc["message"] = message;
   doc["deviceId"] = DEVICE_ID;
   doc["firmware"] = FIRMWARE_VERSION;
   doc["commissioned"] = deviceCommissioned;
+  doc["liveBrightness"] = true;
+  doc["wifiConnected"] = WiFi.status()==WL_CONNECTED;
+  doc["cloudConnected"] = cloudOnline.load();
   doc["hardwareMode"] = hardwareModeName();
   JsonArray pwmCalibration = doc.createNestedArray("lightPwmCalibration");
   for (const auto& output : lightPwmCalibration) {
@@ -1369,6 +1381,16 @@ void handleBleCommand(const String& message) {
     publishBleStatus("error", false, "Controls paused during firmware update");
     return;
   }
+  if (strcmp(op, "light") == 0) {
+    if(doc.containsKey("brightness")) {
+      const int value=doc["brightness"] | -1;
+      if(value<0 || value>255) { publishBleStatus("light",false,"Brightness must be 0 to 255"); return; }
+      sys.brightness=value;
+    }
+    applyLED(-1); stateChanged=true;
+    publishBleStatus("light",true,"Brightness applied");
+    return;
+  }
   if (strcmp(op, "test") == 0 || strcmp(op, "t") == 0) {
     const char* command = doc["cmd"] | "";
     const int zoneNumber = doc["zone"] | 1;
@@ -1416,12 +1438,13 @@ void handleBleCommand(const String& message) {
       return;
     }
     if (strcmp(command, "led") == 0) {
-      sys.ledOn = doc["on"] | false;
-      sys.brightness = constrain(doc["brightness"] | 153, 0, 255);
+      if(doc.containsKey("on")) sys.ledOn = doc["on"].as<bool>();
+      if(doc.containsKey("brightness")) sys.brightness = constrain(doc["brightness"].as<int>(), 0, 255);
       if (doc.containsKey("r")) sys.ledR = constrain(doc["r"].as<int>(), 0, 255);
       if (doc.containsKey("g")) sys.ledG = constrain(doc["g"].as<int>(), 0, 255);
       if (doc.containsKey("b")) sys.ledB = constrain(doc["b"].as<int>(), 0, 255);
       applyLED(-1);
+      stateChanged=true;
       publishBleStatus("test", true, sys.ledOn ? "Lights on" : "Lights off");
       return;
     }
@@ -1500,7 +1523,7 @@ void handleBleCommand(const String& message) {
   }
 
   if (strcmp(op, "handoff") == 0 || strcmp(op, "h") == 0) {
-    if (WiFi.status() != WL_CONNECTED || !mqtt.connected()) {
+    if (!(doc["localOnly"] | false) && !cloudOnline.load()) {
       publishBleStatus("handoff", false, "Verify Wi-Fi and cloud connection first");
       return;
     }
@@ -1513,7 +1536,7 @@ void handleBleCommand(const String& message) {
   }
 
   if (strcmp(op, "status") == 0 || strcmp(op, "s") == 0) {
-    publishBleStatus("status", true, mqtt.connected() ? "Cloud connected" : "Waiting for cloud");
+    publishBleStatus("status", true, cloudOnline.load() ? "Cloud connected" : "Local controls ready; cloud offline");
     return;
   }
 
@@ -1594,8 +1617,7 @@ void connectMQTT() {
         willPayload.c_str())) {
     Serial.println("✓ MQTT connected");
     mqtt.subscribe(TOPIC_CMD.c_str());
-    publishState();
-    statusBlinks(2);
+    networkRefresh=true;
   } else {
     Serial.printf("✗ MQTT failed rc=%d\n", mqtt.state());
   }

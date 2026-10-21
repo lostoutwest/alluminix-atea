@@ -1,53 +1,46 @@
-# Atea Build Info
+# Atea installation baseline — whole repository
 
-Date: 2026-09-09
+Date: 22 October 2026, New Zealand. Site: Stoke Fireplaces Newmarket display.
 
-## Maintained Variants
+- Repository starting point: `main` at `3be222121ff5e10d8169b32582064f538276cd92`.
+- Review branch carries subsequent local fixes; see `docs/REPOSITORY-REVIEW.md`.
+- Firmware runtime: **v1.2.1-local**, hardware `atea-c6-nano-hbridge-v1`.
+- Build environment: **esp32c6_nano_hbridge**; 30-pin C6 Nano, physical 16 MB flash.
+- Two app variants only: MASTER (`android` Vite mode) and DEMO (`demo` Vite mode).
+- Android currently declares versionName `1.4`, versionCode `5`; DEMO adds
+  `-homeShow` and the `.homeshow` application ID suffix. Existing filenames
+  containing `v1.2` are artifact labels, not Android version metadata.
 
-- MASTER: `npm.cmd run build:master`, then `npm.cmd run cap:sync:android`.
-- DEMO: `npm.cmd run build:demo`, then `npm.cmd run cap:sync:android`.
-- Firmware for both: `firmware`, environment `seeed_xiao_esp32c6_hbridge`.
+| Current C6 function | GPIO |
+|---|---:|
+| Actuator RPWM / OPEN | 19 |
+| Actuator LPWM / CLOSE | 20 |
+| Wall OPEN / CLOSE / LIGHTS inputs to GND | 21 / 22 / 1 |
+| LED PWM outputs | 6 / 7 |
+| GPIO18 | unused |
 
-## MASTER
+One motor zone is mapped. Rain/wind/heater/actuator-feedback hardware is disabled
+in this profile. External bridge enables are not driven by the firmware; retain
+the tested logic-supply/enable/common-ground wiring and actual LED calibration.
 
-MASTER is the complete current application: login/account flow, installer access, BLE commissioning, MQTT device control, roof controls, scenes, schedules, lighting, accessories, safety/weather behavior, timed installer calibration, and Home Show showcase access.
+## Evidence and release limits
 
-## DEMO
+Matty reported successful compilation, verified USB upload and restored Bluetooth
+verification for v1.2.1 on 17 October. Later app/dimmer behavior checks and host
+firmware tests are in source; site load/network-loss/OTA recovery results still
+need commissioning records. GitHub's previous main stopped at the earlier OTA
+merge, so the October 17 local fixes were not yet represented there.
 
-DEMO is built from the same source with Vite mode `demo`. It starts directly in the homeowner app as `Home Show Guest`, avoids cloud sign-in, keeps Installer Mode reachable from Settings, and includes the Home Show showcase.
+The source baseline contains no private device settings, real environment values,
+deployed binaries or APK signing keys. Capture the actual matching laptop APK,
+application/factory/partition binaries, `.atea` package and SHA-256 hashes before
+final deployment promotion. Dependency ranges alone do not produce a reproducible
+binary. The observed successful firmware build used Arduino core 3.3.12,
+PubSubClient 2.8.0 and ArduinoJson 6.21.6 on platform 55.3.312.
 
-## Board And Pins
+No automatic main merge, branch deletion, cloud setup, phone install or controller
+flash is part of this repository cleanup. Preserve the frozen firmware-only
+snapshot as a historical backup, not as a substitute for this whole-repo review.
 
-- Board: Seeed Studio XIAO ESP32-C6.
-- Driver: BTS7960-style H-bridge.
-- Open/RPWM: D8 / GPIO19.
-- Close/LPWM: D9 / GPIO20.
-- D10 / GPIO18: unused.
-- Wall open: D3 / GPIO21 to GND.
-- Wall close: D4 / GPIO22 to GND.
-- Wall lights: D1 / GPIO1 to GND.
-- LED PWM 1: D5 / GPIO23.
-- LED PWM 2: D6 / GPIO16.
-
-## Protocol
-
-- Command topic: `atea/{tenantId}/{userId}/{deviceId}/cmd`.
-- State topic: `atea/{tenantId}/{userId}/{deviceId}/state`.
-- Sensor topic: `atea/{tenantId}/{userId}/{deviceId}/sensors`.
-- Louver: `{"cmd":"louver","zone":1,"open":true,"angle":85}`.
-- Stop: `{"cmd":"stop","zone":1}`.
-- Lights: `{"cmd":"led","zone":1,"on":true,"brightness":153}`.
-
-## Safety Notes
-
-- Motor movement is dead-man in Installer Mode: release sends `stop`.
-- Firmware starts RPWM, LPWM, and LED PWM outputs inactive.
-- The normal `seeed_xiao_esp32c6` environment remains network-only; the default build is the deliberate H-bridge environment.
-- Do not claim physical motor or LED verification from a build alone.
-
-## 2026-09-09 Local Release Hashes
-
-- `outputs/ATEA_MASTER_2026-09-09/Atea-Master-debug.apk`: `b640d09991d2002398767fdad1ec09d6cffec09e7637e17e8bd4f16c012fd79c`
-- `outputs/ATEA_MASTER_2026-09-09/atea-master-xiao-c6-bts7960.factory.bin`: `516f138848f30cf90e01b998ace84262e7c98be681b266c8f212901483417e9b`
-- `outputs/ATEA_HOME_SHOW_DEMO_2026-09-09/Atea-Home-Show-Demo-debug.apk`: `961d8e3b9b37327c098dda1a17e25c97cdfd3dec84fd1ad6dccf749b771ea5ef`
-- `outputs/ATEA_HOME_SHOW_DEMO_2026-09-09/atea-home-show-xiao-c6-bts7960.factory.bin`: `516f138848f30cf90e01b998ace84262e7c98be681b266c8f212901483417e9b`
+September's old board/release notes were retained at
+`docs/archive/releases/BUILD_INFO-2026-09-09.md`.

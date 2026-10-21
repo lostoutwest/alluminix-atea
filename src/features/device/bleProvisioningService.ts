@@ -28,6 +28,9 @@ export type BleProvisioningMessage = {
   deviceId?: string;
   firmware?: string;
   commissioned?: boolean;
+  liveBrightness?: boolean;
+  wifiConnected?: boolean;
+  cloudConnected?: boolean;
   ssid?: string;
   password?: string;
   token?: string;
@@ -89,6 +92,14 @@ class BleProvisioningService {
     this.listeners.add(listener);
     listener(this.state);
     return () => this.listeners.delete(listener);
+  }
+
+  isConnected() { return this.state.status === "connected" && !!this.state.device; }
+
+  supportsLiveBrightness() { return this.isConnected() && this.state.lastMessage?.liveBrightness === true; }
+
+  async sendLiveBrightness(brightness: number) {
+    return this.sendAndWait("light", { op: "light", brightness });
   }
 
   getRememberedDevice(): RememberedBleDevice | undefined {
@@ -285,8 +296,8 @@ class BleProvisioningService {
     return this.sendAndWait("test", { op: "test", ...command });
   }
 
-  async handoff() {
-    return this.sendAndWait("handoff", { op: "h" });
+  async handoff(localOnly = false) {
+    return this.sendAndWait("handoff", { op: "h", localOnly });
   }
 
   async disconnect() {

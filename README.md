@@ -1,96 +1,96 @@
-# Atea Automation
+# Atea Automation / Alluminix
 
-This repository has two maintained build variants only:
+One source repository, **two maintained app variants**:
 
-- MASTER: the current complete Atea app and firmware.
-- DEMO: the Home Show build derived from MASTER, guest-only and limited to the demo wiring.
+| Variant | Web build | Android target | Purpose |
+|---|---|---|---|
+| MASTER | `npm run build:master` | `:app:assembleDebug` | Full current app and installer |
+| DEMO | `npm run build:demo` | `:app:assembleHomeShow` | Store/Home Show guest entry and showcase |
 
-Old APKs, zips, alternate board experiments, and direction-test firmware are not maintained from this tree. Use Git history if an old experiment needs to be reconstructed.
+Both use the same app source, assets, installer and firmware. Do not maintain
+separate copied app trees. Old prototypes are reference material under
+`docs/archive/`; the Git branches listed in `docs/REPOSITORY-REVIEW.md` remain
+preserved experiments, not additional release variants.
 
-## Current Hardware
+## Stoke Fireplaces Newmarket baseline
 
-- Board: Seeed Studio XIAO ESP32-C6.
-- Firmware project: `firmware/src/main.ino`.
-- PlatformIO default environment: `esp32c6_nano_hbridge`.
-- Driver: BTS7960-style H-bridge with separate RPWM/LPWM inputs.
-- Actuator open: D8 / GPIO19 to RPWM.
-- Actuator close: D9 / GPIO20 to LPWM.
-- D10 / GPIO18: unused for the BTS7960 build.
-- Wall open: D3 / GPIO21, momentary switch to GND.
-- Wall close: D4 / GPIO22, momentary switch to GND.
-- Wall lights: D1 / GPIO1, maintained switch to GND.
-- LED PWM 1: GPIO6, active-low.
-- LED PWM 2: GPIO7, active-low.
+Firmware **v1.2.1-local**, 30-pin **ESP32-C6 Nano**, environment
+`esp32c6_nano_hbridge`. GPIO19/20 drive the IBT-2/BTS7960 direction inputs;
+GPIO21/22/1 are the OPEN/CLOSE/LIGHTS wall inputs; GPIO6/7 are LED PWM outputs.
+Use GPIO numbers, not old XIAO D labels. The profile maps one motor zone and two
+light outputs; rain/wind/heater/position-feedback hardware is disabled.
 
-## Command Contract
+The baseline carries the locally tested October 17 firmware/Bluetooth fix and
+matching app improvements onto the complete GitHub project. See
+[BUILD_INFO.md](BUILD_INFO.md), [site commissioning](docs/STOKE-INSTALLATION.md),
+and [whole-repository review](docs/REPOSITORY-REVIEW.md).
+A code baseline is not completed site acceptance. The laptop checkout and exact
+installed APK/binary hashes still need local comparison before final promotion.
 
-The app and firmware both use the same JSON command contract on `atea/{tenantId}/{userId}/{deviceId}/cmd`.
+## Local app builds
 
-```json
-{"cmd":"louver","zone":1,"open":true,"angle":85}
-{"cmd":"stop","zone":1}
-{"cmd":"led","zone":1,"on":true,"brightness":153}
-{"cmd":"scene","sceneId":"storm"}
-```
+Use Node 24 and JDK 21. On Windows, use `npm.cmd` and `npx.cmd` if plain `npx`
+opens the wrong program. Set `JAVA_HOME` locally; no developer-specific JDK path
+is committed to Gradle.
 
-Open and close controls are hold-to-run in the installer flow; release sends `stop`. Timed travel calibration is saved from Installer Mode using Set 0% and Set 100%.
+1. `npm ci`
+2. Copy `.env.example` to ignored `.env.local` and configure a six-digit
+   `VITE_INSTALLER_ACCESS_PIN`. Never commit the real file.
+3. Configure MQTT values only when cloud access is required. The app's secure
+   WebSocket endpoint/identity must match the controller's broker/topic identity.
+   Local setup and supported Bluetooth lighting do not require cloud access.
+4. `npm test`
+5. `npm run build:master` **or** `npm run build:demo`
+6. `npx cap sync android`
+7. From `android/`, run `./gradlew :app:assembleDebug` (MASTER) or
+   `./gradlew :app:assembleHomeShow` (DEMO); Windows uses `gradlew.bat`.
 
-## Build App
+Each web build replaces `dist/`; always sync Capacitor after the chosen build.
+The two Android application IDs differ by the DEMO `.homeshow` suffix. APK
+filenames such as `...v1.2.apk` do not define Android's internal version; inspect
+`android/app/build.gradle` and record the actual artifact hash.
 
-Use the `.cmd` wrappers on Windows. A stray `C:\Windows\System32\npx` file can make plain `npx` ask which app to open.
+## CI and installable APKs
 
-```powershell
-npm.cmd install
-npm.cmd run lint
-npm.cmd run build:master
-npm.cmd run build:demo
-npm.cmd run cap:sync:android
-```
+The Android workflow verifies MASTER and DEMO on pull requests and pushes using
+a **test-only PIN**. Those APKs are not uploaded. To generate an installable APK,
+run the workflow manually and choose one variant. Set repository secret
+`VITE_INSTALLER_ACCESS_PIN` first. For cloud access, also set the MQTT secrets
+listed in `.env.example`; partial cloud configuration fails validation without
+printing values. No default installer PIN is published as a release artifact.
+Optional account settings use publishable client configuration only.
 
-Native Android compilation requires JDK 21. This repo pins `C:/Program Files/Microsoft/jdk-21.0.12.101-hotspot` in `android/gradle.properties`.
+A debug-signed APK can be used for the display; preserve its signing identity for
+later updates. If Android rejects a signature, investigate before uninstalling
+and losing local app state. iOS is retained with separate macOS/signing notes;
+this cleanup does not claim an iOS release.
 
-## Home Show APK From GitHub
+## Firmware builds and updates
 
-Use the `Home Show Android APK` workflow in Actions:
-
-1. Run it manually with **Run workflow**, or push to `main`.
-2. Open the completed run and download artifact `app-homeShow.apk`.
-3. Install the APK from the artifact ZIP for demo/testing.
-
-The workflow runs `npm run build:demo`, syncs Capacitor, and builds `:app:assembleHomeShow`. No release signing secrets are required; this is an installable debug-key build for demo use.
-
-## Build Firmware
-
-```powershell
-C:\Users\mgboo\.platformio\penv\Scripts\platformio.exe run -d firmware
-```
-
-Flash only after confirming the board on the intended COM port and keeping motor/LED loads disconnected until the pin map is physically verified.
-
-```powershell
-C:\Users\mgboo\.platformio\penv\Scripts\platformio.exe run -d firmware -e seeed_xiao_esp32c6_hbridge -t upload --upload-port COM12
-```
-
-A flash is only verified when PlatformIO reports `Hash of data verified` and `SUCCESS`.
-
-The controller is commissioned from Installer Mode over encrypted BLE. The app reads its MQTT broker and matching tenant/user/device topic identity from `.env.local`; it shows the controller online only after receiving device state.
-
-## Run the App
+Use the existing private `firmware/include/secrets.device.h`, never the example
+credentials for a live controller. From the repository root on the build laptop:
 
 ```powershell
-npm.cmd install
-Copy-Item .env.example .env.local
-# Fill in the MQTT broker and matching topic identity first.
-npm.cmd run dev
+$py = "$env:USERPROFILE\.platformio\penv\Scripts\python.exe"
+& $py -m platformio run -d firmware -e esp32c6_nano_hbridge
+& $py -X utf8 firmware\scripts\package_ota.py
 ```
 
-Use the `.cmd` wrappers on Windows; a stray `C:\Windows\System32\npx` file can make plain `npx` ask which app to open. Native Android compilation requires JDK 21.
+The current partition layout is for physically verified 16 MB C6 flash, with two
+6 MiB application slots. Use `.atea` for the local wireless updater, not the
+factory image. USB recovery requires the matching bootloader, partitions and app.
+Keep load power isolated during maintenance and verify the actual board/COM port
+before flashing. Automatic boot rollback has not been physically verified.
 
-## Release Output
+Wall switches run locally without app/network/cloud requirements during normal
+operation. Networking owns its TLS/MQTT client in a separate task, and STOP has a
+priority queue. Update mode deliberately stops movement and pauses controls.
+Position is time-estimated: calibrate on the actual roof and test release STOP,
+endpoints and network failure behavior before site acceptance.
 
-Current release bundles should be named:
+## Check the laptop without changing it
 
-- `ATEA_MASTER_2026-09-09`
-- `ATEA_HOME_SHOW_DEMO_2026-09-09`
-
-Each release folder must contain its APK, matching `firmware.factory.bin`, and `BUILD_INFO.md`. Do not reuse old APK names such as `v1.1`, `v1.2`, `v1.3`, or `v1.4` for new demos.
+Run `scripts/review-local-checkout.ps1` on the laptop. It reports branch/HEAD,
+changed paths and selected source hashes without pulling, resetting, cleaning,
+flashing, uploading or displaying private environment/device settings. Review
+that result before replacing the existing master or claiming a final repo freeze.

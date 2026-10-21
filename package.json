@@ -11,7 +11,9 @@
     "cap:sync:android": "npx.cmd cap sync android",
     "cap:open:android": "npx.cmd cap open android",
     "lint": "oxlint",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "node --test src/app/*.test.js src/features/showcase/*.test.js scripts/*.test.mjs",
+    "check:install-config": "node scripts/check-install-config.mjs"
   },
   "dependencies": {
     "@capacitor-community/bluetooth-le": "^8.3.0",
