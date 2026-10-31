@@ -596,7 +596,7 @@ void loop() {
   if (wallAction != previousWallAction || wallLightStable != previousWallLight) {
     showcaseCancelAutostart();
     // Wall input has already taken priority; do not undo its motor/light action.
-    if (showcaseRunning()) showcaseStop(false, false);
+    if (showcaseRunning()) showcaseStop(false, wallAction == previousWallAction);
   }
 #endif
   if(controlQueue && stopQueue) processControlMessages();
@@ -643,11 +643,19 @@ void loop() {
     lastStatePublish = now;
     stateChanged = false;
     publishState();
+#if ATEA_SHOWCASE_ENABLED
+    if (changed && !showcaseRunning()) markPersistenceDirty();
+#else
     if (changed) markPersistenceDirty();
+#endif
   }
 
   // Save once after controls settle; never write flash while a roof is moving.
+#if ATEA_SHOWCASE_ENABLED
+  if(persistenceDirty && !showcaseRunning() && !roofMoving && millis()-persistenceChangedAt>=1500UL) {
+#else
   if(persistenceDirty && !roofMoving && millis()-persistenceChangedAt>=1500UL) {
+#endif
     saveState(); persistenceDirty=false;
   }
   delay(1); // Allow network/radio tasks to run on the single-core C6.
