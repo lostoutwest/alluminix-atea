@@ -398,6 +398,17 @@ void stopZone(int idx);
 void applyHeater();
 #include "atea_network.h"
 #include "atea_ota.h"
+#ifndef ATEA_SHOWCASE_ENABLED
+#define ATEA_SHOWCASE_ENABLED 0
+#endif
+#if ATEA_SHOWCASE_ENABLED
+void showcaseInit();
+void showcaseStart();
+void showcaseStop(bool restoreLights = true, bool stopMotor = true);
+void showcaseTick(uint32_t now);
+void showcaseCancelAutostart();
+bool showcaseRunning();
+#endif
 
 class ProvisioningServerCallbacks : public BLEServerCallbacks {
   void onDisconnect(BLEServer*) override {
@@ -522,6 +533,9 @@ void setup() {
     Serial.println("SAFE MODE: hardware GPIO disabled");
   }
 
+#if ATEA_SHOWCASE_ENABLED
+  showcaseInit();
+#endif
   initWirelessUpdate();
 
   // Connect WiFi
@@ -554,6 +568,9 @@ void setup() {
 void loop() {
   unsigned long now = millis();
   if (serviceWirelessUpdate()) {
+#if ATEA_SHOWCASE_ENABLED
+    if (showcaseRunning()) showcaseStop();
+#endif
     if(controlQueue && stopQueue) processControlMessages();
     delay(1);
     return;
@@ -570,10 +587,25 @@ void loop() {
 
   // Physical controls always run before queued app commands. No TLS/socket work here.
   const int8_t previousWallAction=wallAction;
+#if ATEA_SHOWCASE_ENABLED
+  const bool previousWallLight = wallLightStable;
+#endif
   checkWallControls(millis());
   if(wallAction!=previousWallAction) localMotionBarrierAt=millis();
+#if ATEA_SHOWCASE_ENABLED
+  if (wallAction != previousWallAction || wallLightStable != previousWallLight) {
+    showcaseCancelAutostart();
+    // Wall input has already taken priority; do not undo its motor/light action.
+    if (showcaseRunning()) showcaseStop(false, wallAction == previousWallAction);
+  }
+#endif
   if(controlQueue && stopQueue) processControlMessages();
+#if ATEA_SHOWCASE_ENABLED
+  showcaseTick(millis());
+  if (!showcaseRunning()) runSchedules();
+#else
   runSchedules();
+#endif
   if(networkRefresh.exchange(false)) stateChanged=true;
 
   // ── Sensor read every 5s ──
@@ -611,11 +643,19 @@ void loop() {
     lastStatePublish = now;
     stateChanged = false;
     publishState();
+#if ATEA_SHOWCASE_ENABLED
+    if (changed && !showcaseRunning()) markPersistenceDirty();
+#else
     if (changed) markPersistenceDirty();
+#endif
   }
 
   // Save once after controls settle; never write flash while a roof is moving.
+#if ATEA_SHOWCASE_ENABLED
+  if(persistenceDirty && !showcaseRunning() && !roofMoving && millis()-persistenceChangedAt>=1500UL) {
+#else
   if(persistenceDirty && !roofMoving && millis()-persistenceChangedAt>=1500UL) {
+#endif
     saveState(); persistenceDirty=false;
   }
   delay(1); // Allow network/radio tasks to run on the single-core C6.
@@ -743,6 +783,20 @@ void processMqttCommand(char* topic, byte* payload, unsigned int length) {
     return;
   }
 
+#if ATEA_SHOWCASE_ENABLED
+  if (strcmp(cmd, "showcase") == 0) {
+    const char* action = doc["action"] | "";
+    if (strcmp(action, "start") == 0) showcaseStart();
+    else if (strcmp(action, "stop") == 0) showcaseStop();
+    else Serial.println("Showcase command requires start or stop");
+    stateChanged = true;
+    return;
+  }
+  if (strcmp(cmd, "ping") != 0) {
+    showcaseCancelAutostart();
+    if (showcaseRunning()) showcaseStop();
+  }
+#endif
   // ── LOUVER CONTROL ──
   if (strcmp(cmd, "louver") == 0) {
     int zoneIdx = doc["zone"] | -1;  // -1 = all zones (when locked)
@@ -1381,6 +1435,28 @@ void handleBleCommand(const String& message) {
     publishBleStatus("error", false, "Controls paused during firmware update");
     return;
   }
+#if ATEA_SHOWCASE_ENABLED
+  if (strcmp(op, "showcase") == 0) {
+    const char* action = doc["action"] | "";
+    if (strcmp(action, "stop") == 0) {
+      showcaseStop();
+      publishBleStatus("showcase", true, "Standalone showcase stopped");
+    } else if (strcmp(action, "start") == 0) {
+      const char* pin = doc["pin"] | "";
+      if (strlen(pin) != 6 || strcmp(pin, INSTALLER_ACCESS_PIN) != 0) {
+        publishBleStatus("showcase", false, "Installer PIN required");
+      } else {
+        showcaseStart();
+        publishBleStatus("showcase", true, "Standalone showcase start requested");
+      }
+    } else publishBleStatus("showcase", false, "Invalid showcase action");
+    return;
+  }
+  if (strcmp(op, "status") != 0 && strcmp(op, "s") != 0) {
+    showcaseCancelAutostart();
+    if (showcaseRunning()) showcaseStop();
+  }
+#endif
   if (strcmp(op, "light") == 0) {
     if(doc.containsKey("brightness")) {
       const int value=doc["brightness"] | -1;
@@ -2018,3 +2094,7 @@ void statusBlinks(int n) {
 
 */
 
+
+#if ATEA_SHOWCASE_ENABLED
+#include "atea_showcase_runtime.h"
+#endif
