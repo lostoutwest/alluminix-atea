@@ -1531,7 +1531,7 @@ function InstallerApp({onBack}) {
             </div>}
             {bleState.error&&<div style={{color:"#f87171",fontSize:10,lineHeight:1.5,marginTop:10}}>{bleState.error}</div>}
             {bleConnected&&<>
-              <InfoCard rows={[{l:"Device",v:bleState.lastMessage?.deviceId||bleState.device?.name||"ATEA ESP32",c:"#c4a87a"},{l:"Transport",v:"Encrypted Bluetooth LE",c:"#0ea5e9"},{l:"Hardware",v:hardwareMode==="prototype-hbridge"?"HC-160A controller":hardwareMode==="full"?"Full roof I/O":"Network-only safe mode",c:hardwareMode==="network-only"?"#f59e0b":"#22c55e"}]}/>
+              <InfoCard rows={[{l:"Device",v:bleState.lastMessage?.deviceId||bleState.device?.name||"ATEA ESP32",c:"#c4a87a"},{l:"Transport",v:"Encrypted Bluetooth LE",c:"#0ea5e9"},{l:"Hardware",v:hardwareMode==="prototype-hbridge"?"Motor and lighting controller":hardwareMode==="full"?"Full roof I/O":"Network-only safe mode",c:hardwareMode==="network-only"?"#f59e0b":"#22c55e"}]}/>
               <button onClick={changeInstallerDevice} disabled={provisioningBusy} className="atea-installer-secondary-action">Change control box</button>
             </>}
             <div style={{marginTop:16}}>

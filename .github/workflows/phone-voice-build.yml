@@ -8,6 +8,14 @@ permissions:
 jobs:
   apk:
     runs-on: ubuntu-latest
+    env:
+      VITE_INSTALLER_ACCESS_PIN: ${{ secrets.VITE_INSTALLER_ACCESS_PIN }}
+      VITE_MQTT_URL: ${{ secrets.VITE_MQTT_URL }}
+      VITE_MQTT_USERNAME: ${{ secrets.VITE_MQTT_USERNAME }}
+      VITE_MQTT_PASSWORD: ${{ secrets.VITE_MQTT_PASSWORD }}
+      VITE_MQTT_TENANT_ID: ${{ secrets.VITE_MQTT_TENANT_ID }}
+      VITE_MQTT_USER_ID: ${{ secrets.VITE_MQTT_USER_ID }}
+      VITE_MQTT_DEVICE_ID: ${{ secrets.VITE_MQTT_DEVICE_ID }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -18,6 +26,14 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
+      - name: Check required phone configuration
+        shell: bash
+        run: |
+          for key in VITE_INSTALLER_ACCESS_PIN VITE_MQTT_URL VITE_MQTT_USERNAME VITE_MQTT_PASSWORD VITE_MQTT_TENANT_ID VITE_MQTT_USER_ID VITE_MQTT_DEVICE_ID; do
+            if [ -z "${!key}" ]; then echo "Missing required phone build setting: $key"; exit 1; fi
+          done
+          [[ "$VITE_INSTALLER_ACCESS_PIN" =~ ^[0-9]{6}$ ]] || { echo "Invalid installer PIN configuration"; exit 1; }
+          [[ "$VITE_MQTT_URL" == wss://* ]] || { echo "Secure MQTT WebSocket URL required"; exit 1; }
       - run: npm ci
       - run: node --test src/app/*.test.js src/features/voice/*.test.js src/features/showcase/*.test.js
       - run: npm run build
