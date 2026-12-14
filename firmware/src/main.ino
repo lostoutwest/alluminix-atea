@@ -98,12 +98,21 @@
 #include <ArduinoJson.h>
 #include <Preferences.h>
 #include <time.h>
+#if defined(ATEA_NODEMCU32S)
+#include <NimBLEDevice.h>
+using BLEDevice = NimBLEDevice;
+using BLEServer = NimBLEServer;
+using BLECharacteristic = NimBLECharacteristic;
+using BLEService = NimBLEService;
+using BLEAdvertising = NimBLEAdvertising;
+using BLEAdvertisementData = NimBLEAdvertisementData;
+using BLEServerCallbacks = NimBLEServerCallbacks;
+using BLECharacteristicCallbacks = NimBLECharacteristicCallbacks;
+#else
 #include <BLEDevice.h>
 #include <BLEServer.h>
 #include <BLEUtils.h>
 #include <BLESecurity.h>
-#if defined(ATEA_NODEMCU32S)
-#include <BLE2902.h>
 #endif
 #include "secrets.device.h"
 
@@ -429,7 +438,11 @@ void applyHeater();
 #include "atea_ota.h"
 
 class ProvisioningServerCallbacks : public BLEServerCallbacks {
+#if defined(ATEA_NODEMCU32S)
+  void onDisconnect(BLEServer*, NimBLEConnInfo&, int) override {
+#else
   void onDisconnect(BLEServer*) override {
+#endif
     if (bleProvisioningActive) {
       BLEDevice::startAdvertising();
     }
@@ -437,8 +450,12 @@ class ProvisioningServerCallbacks : public BLEServerCallbacks {
 };
 
 class ProvisioningCommandCallbacks : public BLECharacteristicCallbacks {
+#if defined(ATEA_NODEMCU32S)
+  void onWrite(BLECharacteristic* characteristic, NimBLEConnInfo&) override {
+#else
   void onWrite(BLECharacteristic* characteristic) override {
-    String raw = characteristic->getValue();
+#endif
+    String raw = characteristic->getValue().c_str();
     if (raw.length() > 0) handleBleCommand(raw);
   }
 };
@@ -1322,45 +1339,63 @@ void startBleProvisioning(bool allowCommissioned) {
   if (!bleProvisioningInitialized) {
     BLEDevice::init(deviceName.c_str());
     BLEDevice::setMTU(512);
+#if defined(ATEA_NODEMCU32S)
+    BLEDevice::setSecurityAuth(true, false, true);
+    BLEDevice::setSecurityIOCap(BLE_HS_IO_NO_INPUT_OUTPUT);
+    BLEDevice::setSecurityPasskey(atoi(INSTALLER_ACCESS_PIN));
+#else
     BLESecurity::setAuthenticationMode(true, false, true);
     BLESecurity::setCapability(ESP_IO_CAP_NONE);
     BLESecurity::setPassKey(true, atoi(INSTALLER_ACCESS_PIN));
     BLESecurity::setKeySize(16);
     BLESecurity::setInitEncryptionKey();
     BLESecurity::setRespEncryptionKey();
+#endif
     provisioningServer = BLEDevice::createServer();
     provisioningServer->setCallbacks(new ProvisioningServerCallbacks());
 
     BLEService* service = provisioningServer->createService(BLE_SERVICE_UUID);
     BLECharacteristic* command = service->createCharacteristic(
       BLE_COMMAND_UUID,
+#if defined(ATEA_NODEMCU32S)
+      NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR | NIMBLE_PROPERTY::WRITE_ENC
+#else
       BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_WRITE_NR
+#endif
     );
+#if !defined(ATEA_NODEMCU32S)
     command->setAccessPermissions(ESP_GATT_PERM_WRITE_ENCRYPTED);
+#endif
     command->setCallbacks(new ProvisioningCommandCallbacks());
 
     provisioningStatus = service->createCharacteristic(
       BLE_STATUS_UUID,
-      BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_NOTIFY
-    );
 #if defined(ATEA_NODEMCU32S)
-    // Bluedroid requires a CCCD for Android notification subscriptions.
-    // The C6 NimBLE stack creates this descriptor automatically.
-    provisioningStatus->addDescriptor(new BLE2902());
+      NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::NOTIFY | NIMBLE_PROPERTY::READ_ENC
+#else
+      BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_NOTIFY
 #endif
+    );
+#if !defined(ATEA_NODEMCU32S)
     provisioningStatus->setAccessPermissions(ESP_GATT_PERM_READ_ENCRYPTED);
+#endif
+    // NimBLE supplies the notification CCCD automatically.
     service->start();
 
     BLEAdvertising* advertising = BLEDevice::getAdvertising();
 #if defined(ATEA_NODEMCU32S)
     BLEAdvertisementData scanResponse;
-    scanResponse.setName(deviceName);
+    scanResponse.setName(deviceName.c_str());
     advertising->setScanResponseData(scanResponse);
 #else
     advertising->setName(deviceName);
 #endif
     advertising->addServiceUUID(BLE_SERVICE_UUID);
+#if defined(ATEA_NODEMCU32S)
+    advertising->enableScanResponse(true);
+#else
     advertising->setScanResponse(true);
+#endif
     bleProvisioningInitialized = true;
   }
 
@@ -1637,6 +1672,7 @@ void connectMQTT() {
   String willPayload = "{\"status\":\"offline\",\"device\":\"" + DEVICE_ID + "\"}";
   Serial.printf("MQTT → %s:%d\n", MQTT_HOST, MQTT_PORT);
 
+  Serial.printf("MQTT TLS free=%u largest=%u\n", ESP.getFreeHeap(), ESP.getMaxAllocHeap());
   if (mqtt.connect(
         clientId.c_str(),
         MQTT_USER,

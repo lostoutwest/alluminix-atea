@@ -10,7 +10,7 @@ Audit: 15 December 2026 (New Zealand).
 - Removed stale C6-only updater and HC-160A hardware labels.
 
 ## Confirmed outstanding defects
-- Controller joins Wi-Fi, but v1.2.2 cannot allocate X509 memory for its MQTT TLS handshake. Node32 NimBLE replacement is under preparation; not yet flashed or verified.
+- Controller joins Wi-Fi, but v1.2.2 cannot allocate X509 memory for its MQTT TLS handshake. Node32 NimBLE replacement v1.2.3 builds and packages successfully; not yet flashed or physically verified.
 - Saved Supabase project is INACTIVE. Cloud account configuration was absent from the new APK; old endpoint does not resolve. Public configuration is restored for future builds, but the inactive backend still blocks account access. No account-service recovery is claimed.
 
 ## Hardware and settings retained
