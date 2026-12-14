@@ -26,7 +26,11 @@ static size_t otaHeaderUsed = 0, otaBytes = 0, otaExpectedBytes = 0;
 static uint8_t otaHeader[512];
 static String otaExpectedSha;
 static mbedtls_sha256_context otaHash;
+#if defined(ATEA_NODEMCU32S)
+static constexpr const char* OTA_HARDWARE = "atea-nodemcu32s-network-v1";
+#else
 static constexpr const char* OTA_HARDWARE = "atea-c6-nano-hbridge-v1";
+#endif
 static SemaphoreHandle_t otaMotorMutex = nullptr;
 struct OtaMotorGuard {
   bool locked;

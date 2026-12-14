@@ -1,0 +1,25 @@
+name: NodeMCU-32S compile check
+on:
+  push:
+    branches: [codex/nodemcu32s]
+permissions:
+  contents: read
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: python -m pip install platformio==6.2.0
+      - run: python firmware/test/test_wall_controls.py
+      - run: python firmware/test/test_ota.py
+      - run: node --test src/app/*.test.js
+      - run: |
+          cp firmware/include/secrets.device.example.h firmware/include/secrets.device.h
+          python -m platformio run -d firmware -e nodemcu_32s
+          python firmware/scripts/package_node32.py

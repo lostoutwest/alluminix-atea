@@ -104,7 +104,7 @@
 #include "secrets.device.h"
 
 // ── DEVICE IDENTITY ────────────────────────────────────────────
-#define FIRMWARE_VERSION    "v1.1.0-ota"
+#include "atea_version.h"
 #define HARDWARE_REV        "r1"
 #define MAX_ZONES           4
 #define MAX_SCHEDULES       8
