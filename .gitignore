@@ -34,3 +34,7 @@ android/local.properties
 *.njsproj
 *.sln
 *.sw?
+
+# Device-specific firmware packages and Python build caches
+firmware/*.atea
+**/__pycache__/
