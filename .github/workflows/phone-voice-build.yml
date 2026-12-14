@@ -10,6 +10,8 @@ jobs:
     runs-on: ubuntu-latest
     env:
       VITE_INSTALLER_ACCESS_PIN: ${{ secrets.VITE_INSTALLER_ACCESS_PIN }}
+      VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+      VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
       VITE_MQTT_URL: ${{ secrets.VITE_MQTT_URL }}
       VITE_MQTT_USERNAME: ${{ secrets.VITE_MQTT_USERNAME }}
       VITE_MQTT_PASSWORD: ${{ secrets.VITE_MQTT_PASSWORD }}

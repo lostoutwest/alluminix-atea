@@ -4,14 +4,14 @@ Audit: 15 December 2026 (New Zealand).
 
 ## Confirmed omissions corrected
 - Android installer PIN restored from the private controller configuration.
-- MQTT secure WebSocket URL, Android-specific credentials, tenant, user and device IDs restored from the earlier working Android configuration. Broker authentication and subscriptions accepted.
+- MQTT secure WebSocket URL, Android-specific credentials, tenant, user and device IDs restored from the earlier working Android configuration. Broker authentication and subscriptions accepted. Exact firmware root CA also verified against the broker.
 - Android explicitly refreshes GATT services before subscribing after firmware changes. Phone verified encrypted BLE connection and normal reconnect.
 - Required phone build configuration is stored in repository Actions secrets. Phone workflow rejects missing settings before packaging.
 - Removed stale C6-only updater and HC-160A hardware labels.
 
 ## Confirmed outstanding defects
 - Controller joins Wi-Fi, but v1.2.2 cannot allocate X509 memory for its MQTT TLS handshake. Node32 NimBLE replacement is under preparation; not yet flashed or verified.
-- Saved Supabase project is INACTIVE. Cloud account configuration was absent from the new APK; old endpoint does not resolve. No account-service recovery is claimed.
+- Saved Supabase project is INACTIVE. Cloud account configuration was absent from the new APK; old endpoint does not resolve. Public configuration is restored for future builds, but the inactive backend still blocks account access. No account-service recovery is claimed.
 
 ## Hardware and settings retained
 - NodeMCU-32S, classic ESP32, 4 MB flash; dual OTA partitions.
