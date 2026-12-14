@@ -102,6 +102,9 @@
 #include <BLEServer.h>
 #include <BLEUtils.h>
 #include <BLESecurity.h>
+#if defined(ATEA_NODEMCU32S)
+#include <BLE2902.h>
+#endif
 #include "secrets.device.h"
 
 // ── DEVICE IDENTITY ────────────────────────────────────────────
@@ -1340,6 +1343,11 @@ void startBleProvisioning(bool allowCommissioned) {
       BLE_STATUS_UUID,
       BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_NOTIFY
     );
+#if defined(ATEA_NODEMCU32S)
+    // Bluedroid requires a CCCD for Android notification subscriptions.
+    // The C6 NimBLE stack creates this descriptor automatically.
+    provisioningStatus->addDescriptor(new BLE2902());
+#endif
     provisioningStatus->setAccessPermissions(ESP_GATT_PERM_READ_ENCRYPTED);
     service->start();
 
