@@ -91,6 +91,7 @@
 */
 
 #include <Arduino.h>
+#include <driver/gpio.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <PubSubClient.h>
@@ -497,6 +498,7 @@ void setup() {
   sys.heaterOn = false;
   sys.ledOn = false;
   Serial.printf("ATEA NodeMCU-32S %s: motor=25/26, lights=27/14, switches=32/33/13, heater=23\n", FIRMWARE_VERSION);
+  Serial.printf("Node32 heater GPIO23 boot level=%d (HIGH/OFF expected)\n", digitalRead(PIN_HEATER_RELAY));
 #endif
 
   if (PROTOTYPE_HBRIDGE) {
@@ -1942,8 +1944,11 @@ void initMotorOutputsSafe() {
   if (!HARDWARE_GPIO_ENABLED) return;
 #if defined(ATEA_NODEMCU32S)
   // Active-low heater relay: latch OFF before enabling the output.
-  digitalWrite(PIN_HEATER_RELAY, HIGH);
+  // IDF writes the output latch before Arduino enables the pin. Arduino 3
+  // rejects digitalWrite() before pinMode(), so it cannot preload this latch.
+  gpio_set_level((gpio_num_t)PIN_HEATER_RELAY, 1);
   pinMode(PIN_HEATER_RELAY, OUTPUT);
+  digitalWrite(PIN_HEATER_RELAY, HIGH);
 #endif
   for (int i = 0; i < MAX_ZONES; i++) {
     if (!zoneHardwareMapped(i)) continue;

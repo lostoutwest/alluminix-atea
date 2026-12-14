@@ -18,6 +18,7 @@ jobs:
       - run: python -m pip install platformio==6.2.0
       - run: python firmware/test/test_wall_controls.py
       - run: python firmware/test/test_node32_wall_controls.py
+      - run: python firmware/test/test_node32_output_boot.py
       - run: python firmware/test/test_ota.py
       - run: npm ci
       - run: python firmware/test/test_node32_package.py
