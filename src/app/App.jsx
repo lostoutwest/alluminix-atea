@@ -5,6 +5,7 @@
 // ═══════════════════════════════════════════════════════════
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import VoiceControl from '../features/voice/VoiceControl';
 import FirmwareUpdatePanel from './FirmwareUpdatePanel.jsx';
 import { App as CapacitorApp } from '@capacitor/app';
 import { controlTick, cancelControlTick } from './controlHaptics.js';
@@ -656,6 +657,15 @@ function HomeownerApp({tenant, userName, onLogout, onInstaller, initialShowcase=
   return (
     <div className="atea-app-shell" style={{height:"100dvh",minHeight:"100vh",background:"radial-gradient(circle at 50% -12%,#26221d 0%,#0a0908 34%,#020202 100%)",fontFamily:"var(--font-ui)",color:C.text,maxWidth:430,margin:"0 auto",position:"relative",overflowX:"hidden",overflowY:"auto",WebkitOverflowScrolling:"touch",overscrollBehaviorY:"contain"}}>
       <GS/>
+      <VoiceControl scope={locked?"all linked zones":`selected zone ${zone+1}`} onCommand={command=>{
+        if(deviceState.connection!=="online"){notify("Connect to the roof controller first");return;}
+        if(command.kind==="roof")animateTo(command.value);
+        if(command.kind==="stop")stopMovement();
+        if(command.kind==="lights")setLighting(command.value);
+        if(command.kind==="brightness"){setLighting(command.value>0);setBrightness(command.value);}
+        if(command.kind==="heater")setHeating(command.value);
+      }}/>
+
       {showcaseOpen&&<ShowcaseExperience
         connected={deviceState.connection==="online"}
         hardwareMode={deviceState.hardwareMode}
@@ -1755,4 +1765,5 @@ function GS(){return<style>{`
   .target-center-hit:focus{outline:none;}
   .target-center-hit:active{background:rgba(196,168,122,.12);box-shadow:inset 0 0 0 2px rgba(196,168,122,.72),0 0 18px rgba(196,168,122,.22);transform:translate(-50%,-50%) scale(.94);}
 `}</style>;}
+
 

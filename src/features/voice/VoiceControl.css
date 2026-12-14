@@ -1,0 +1,28 @@
+.atea-voice{margin:8px 22px 4px;font-family:inherit;color:#ece6dc}
+.atea-voice button{font:inherit;cursor:pointer;-webkit-tap-highlight-color:transparent}
+.atea-voice button:focus-visible{outline:2px solid #d9bd91;outline-offset:4px}
+.atea-voice-trigger{display:flex;align-items:center;gap:9px;margin-left:auto;padding:0 12px 0 0;min-height:44px;border:1px solid rgba(196,168,122,.17);border-radius:24px;background:linear-gradient(135deg,rgba(196,168,122,.09),rgba(196,168,122,.025));color:#c4b7a3;font-size:11px!important;letter-spacing:.035em;transition:border-color .2s,background .2s}
+.atea-voice-trigger:hover{border-color:rgba(196,168,122,.4);background:rgba(196,168,122,.12)}
+.atea-voice-mic{display:grid;place-items:center;width:42px;height:42px;border-radius:50%;color:#d5b78a;background:radial-gradient(circle at 35% 20%,rgba(213,183,138,.16),transparent 75%)}
+.atea-voice-arrow{opacity:.45;margin-left:3px}
+.atea-voice-trigger.is-listening{border-color:#bfa176;opacity:1;cursor:default}
+.atea-voice-trigger.is-listening .atea-voice-mic{animation:ateaMicPulse 1.6s ease-in-out infinite}
+.atea-voice-card{margin-top:10px;padding:17px 18px 16px;border:1px solid rgba(196,168,122,.24);border-radius:19px;background:linear-gradient(145deg,#24201b,#12110f 80%);box-shadow:0 14px 36px #0005;animation:ateaVoiceReveal .2s ease-out}
+.atea-voice-heading{display:flex;justify-content:space-between;align-items:center;min-height:28px;font-size:9px;letter-spacing:.17em;color:#b7a58a}
+.atea-voice-close{display:grid;place-items:center;min-width:36px;min-height:36px;margin:-4px -8px -4px 0;border:0;border-radius:50%;background:transparent;color:#a1988a}
+.atea-voice-transcript{font-size:20px;font-weight:300;line-height:1.5;letter-spacing:-.02em;margin:12px 0 10px;overflow-wrap:anywhere}
+.atea-voice-scope,.atea-voice-hint,.atea-voice-error{font-size:11px;line-height:1.6;color:#a69b8b;margin:7px 0 18px}
+.atea-voice-error{color:#e5aa95}
+.atea-voice-actions{display:flex;align-items:center;justify-content:flex-end;gap:10px;margin-top:16px}
+.atea-voice-secondary,.atea-voice-apply{min-height:44px;border-radius:12px;padding:10px 15px;font-size:11px!important}
+.atea-voice-secondary{background:transparent;border:1px solid #9e8b6a3b;color:#c2b6a3}
+.atea-voice-apply{display:flex;align-items:center;gap:7px;background:linear-gradient(135deg,#d8bd93,#b99563);border:1px solid #d6b98a;color:#211c15}
+.atea-voice-listening{text-align:center;padding:18px 0 12px}
+.atea-voice-listening p{font-size:16px;font-weight:300;margin:15px 0 6px}
+.atea-voice-listening small{font-size:11px;color:#9b907f}
+.atea-voice-wave{height:30px;display:flex;align-items:center;justify-content:center;gap:5px}
+.atea-voice-wave i{display:block;width:3px;height:12px;background:#d0ad7a;border-radius:4px;animation:ateaVoiceWave 1s ease-in-out infinite}
+@keyframes ateaVoiceWave{0%,100%{transform:scaleY(.5);opacity:.45}50%{transform:scaleY(2);opacity:1}}
+@keyframes ateaMicPulse{50%{box-shadow:0 0 0 5px #c4a87a10}}
+@keyframes ateaVoiceReveal{from{opacity:0;transform:translateY(-5px)}to{opacity:1;transform:translateY(0)}}
+@media(prefers-reduced-motion:reduce){.atea-voice *{animation:none!important;transition:none!important}}
