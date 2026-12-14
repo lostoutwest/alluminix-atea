@@ -1305,7 +1305,13 @@ void startBleProvisioning(bool allowCommissioned) {
     service->start();
 
     BLEAdvertising* advertising = BLEDevice::getAdvertising();
+#if defined(ATEA_NODEMCU32S)
+    BLEAdvertisementData scanResponse;
+    scanResponse.setName(deviceName);
+    advertising->setScanResponseData(scanResponse);
+#else
     advertising->setName(deviceName);
+#endif
     advertising->addServiceUUID(BLE_SERVICE_UUID);
     advertising->setScanResponse(true);
     bleProvisioningInitialized = true;
