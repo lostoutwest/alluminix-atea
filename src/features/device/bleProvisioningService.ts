@@ -194,6 +194,11 @@ class BleProvisioningService {
         this.rejectAll(new Error("The ESP32 Bluetooth connection closed."));
         this.patch({ status: "idle", device: undefined });
       });
+      // Android may retain the pre-update GATT table, including missing CCCDs.
+      // The native plugin refreshes its device cache during explicit discovery.
+      if (Capacitor.getPlatform() === "android") {
+        await BleClient.discoverServices(device.deviceId);
+      }
       await BleClient.startNotifications(
         device.deviceId,
         SERVICE_UUID,
