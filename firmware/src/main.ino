@@ -543,9 +543,9 @@ void setup() {
     }
     if (PROTOTYPE_HBRIDGE) {
       Serial.printf(
-        "C6 IBT-2 armed: RPWM=GPIO19, LPWM=GPIO20, GPIO18 unused, wall OPEN=GPIO21, wall CLOSE=GPIO22, wall LIGHT=GPIO1, LED PWM1=GPIO%d, LED PWM2=GPIO%d, max pulse=%dms\n",
-        BENCH_LIGHT_PWM_1, BENCH_LIGHT_PWM_2,
-        PROTOTYPE_JOG_MS
+        "H-bridge armed: RPWM=GPIO%d, LPWM=GPIO%d, wall OPEN=GPIO%d, CLOSE=GPIO%d, LIGHT=GPIO%d, LED PWM1=GPIO%d, PWM2=GPIO%d\n",
+        RELAY_EXTEND[0], RELAY_RETRACT[0], WALL_OPEN_PIN, WALL_CLOSE_PIN,
+        WALL_LIGHT_PIN, BENCH_LIGHT_PWM_1, BENCH_LIGHT_PWM_2
       );
     }
   } else {
@@ -719,7 +719,7 @@ void checkWallControls(unsigned long now) {
 #endif
     applyLED(-1);
     stateChanged = true;  // A lights-only edge must also publish/save state.
-    Serial.printf("  Wall lights: %s\n", wallLightStable ? "ON" : "OFF");
+    Serial.printf("  Wall lights: %s\n", sys.ledOn ? "ON" : "OFF");
   }
   const int8_t requestedAction = (wallOpenStable == wallCloseStable) ? 0 : (wallOpenStable ? 1 : -1);
   if (requestedAction == wallAction) return;
