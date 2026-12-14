@@ -17,7 +17,7 @@ class Node32Tests(unittest.TestCase):
     def test_node32_envelope(self):
         b=m.make_package(self.image(),"v-test")
         h=json.loads(b[9:512].rstrip(b"\0"))
-        self.assertEqual(h["hardware"],"atea-nodemcu32s-network-v1")
+        self.assertEqual(h["hardware"],"atea-nodemcu32s-hbridge-v1")
         self.assertEqual(h["size"],len(b)-512)
     def test_reject_c6_and_factory(self):
         with self.assertRaises(ValueError):m.make_package(self.image(13),"v-test")

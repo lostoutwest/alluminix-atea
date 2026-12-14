@@ -1,4 +1,4 @@
-export const OTA_NODE32_HARDWARE='atea-nodemcu32s-network-v1';
+export const OTA_NODE32_HARDWARE='atea-nodemcu32s-hbridge-v1';
 export const OTA_HARDWARE='atea-c6-nano-hbridge-v1';
 export async function inspectOtaPackage(file) {
   if(!file||file.size<800||file.size>0x600000+512)throw Error('Choose a valid Atea .atea package (maximum 6 MiB firmware).');

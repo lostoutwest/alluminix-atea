@@ -27,7 +27,7 @@ static uint8_t otaHeader[512];
 static String otaExpectedSha;
 static mbedtls_sha256_context otaHash;
 #if defined(ATEA_NODEMCU32S)
-static constexpr const char* OTA_HARDWARE = "atea-nodemcu32s-network-v1";
+static constexpr const char* OTA_HARDWARE = "atea-nodemcu32s-hbridge-v1";
 #else
 static constexpr const char* OTA_HARDWARE = "atea-c6-nano-hbridge-v1";
 #endif

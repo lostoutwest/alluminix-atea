@@ -6,7 +6,7 @@ import re
 import struct
 
 ROOT = Path(__file__).resolve().parents[1]
-HARDWARE = "atea-nodemcu32s-network-v1"
+HARDWARE = "atea-nodemcu32s-hbridge-v1"
 MAX_SIZE = 0x1e0000
 
 def make_package(image, version):

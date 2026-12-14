@@ -129,7 +129,16 @@
 // ── GPIO MAP ───────────────────────────────────────────────────
 // ESP32-C6 Nano profile: IBT-2 actuator, two LED PWM modules, and wall inputs.
 // Unused zones are deliberately unmapped.
-#if defined(CONFIG_IDF_TARGET_ESP32C6)
+#if defined(ATEA_NODEMCU32S)
+const int RELAY_EXTEND[MAX_ZONES] = {25, -1, -1, -1};
+const int RELAY_RETRACT[MAX_ZONES] = {26, -1, -1, -1};
+const int WALL_OPEN_PIN = 32;
+const int WALL_CLOSE_PIN = 33;
+const int WALL_LIGHT_PIN = 13;
+const int BENCH_LIGHT_PWM_1 = 27;
+const int BENCH_LIGHT_PWM_2 = 14;
+const int ADC_FEEDBACK[MAX_ZONES] = {-1, -1, -1, -1};
+#elif defined(CONFIG_IDF_TARGET_ESP32C6)
 const int RELAY_EXTEND[MAX_ZONES]  = {19, -1, -1, -1};  // GPIO19 → IBT-2 RPWM
 const int RELAY_RETRACT[MAX_ZONES] = {20, -1, -1, -1};  // GPIO20 → IBT-2 LPWM
 const int WALL_OPEN_PIN             = 21;                 // GPIO21, switch to GND
@@ -153,8 +162,8 @@ const int BENCH_LIGHT_PWM_2         = -1;
 const int ADC_FEEDBACK[MAX_ZONES]  = {1, 2, 3, 4};
 #endif
 
-#if defined(CONFIG_IDF_TARGET_ESP32C6)
-// The C6 uses BENCH_LIGHT_PWM_1/2; never inherit the legacy zone outputs.
+#if defined(CONFIG_IDF_TARGET_ESP32C6) || defined(ATEA_NODEMCU32S)
+// Bench profiles use BENCH_LIGHT_PWM_1/2; never inherit the legacy zone outputs.
 const int LED_PWM[MAX_ZONES]       = {-1, -1, -1, -1};
 #else
 // Legacy full-hardware LED MOSFET PWM pins per zone
@@ -177,9 +186,15 @@ struct LightPwmCalibration {
 LightPwmCalibration lightPwmCalibration[2];
 
 // Other
+#if defined(ATEA_NODEMCU32S)
+#define PIN_HEATER_RELAY 23
+#define PIN_RAIN_SENSOR -1
+#define PIN_WIND_PULSE -1
+#else
 #define PIN_HEATER_RELAY    9    // Active LOW (230V relay coil)
 #define PIN_RAIN_SENSOR     10   // Analog — dry=high, wet=low
 #define PIN_WIND_PULSE      11   // Interrupt — anemometer pulse
+#endif
 #if defined(ATEA_C6_NANO)
 // No board-specific status LED has been confirmed for this Nano.
 const int PIN_STATUS_LED = -1;
@@ -345,7 +360,12 @@ int8_t wallAction = 0;
 
 // Full roof I/O remains S3-only. The C6 build enables only the isolated
 // HC-160A actuator/light bench channels; sensors and heater stay disabled.
-#if defined(CONFIG_IDF_TARGET_ESP32C6)
+#if defined(ATEA_NODEMCU32S)
+constexpr bool PROTOTYPE_HBRIDGE = true;
+constexpr bool FULL_HARDWARE_GPIO_ENABLED = false;
+constexpr bool HARDWARE_GPIO_ENABLED = true;
+constexpr bool MOTOR_FEEDBACK_ENABLED = false;
+#elif defined(CONFIG_IDF_TARGET_ESP32C6)
 constexpr bool PROTOTYPE_HBRIDGE = ATEA_C6_HBRIDGE_ARMED == 1;
 constexpr bool FULL_HARDWARE_GPIO_ENABLED = false;
 constexpr bool HARDWARE_GPIO_ENABLED = PROTOTYPE_HBRIDGE;
@@ -360,6 +380,12 @@ constexpr bool PROTOTYPE_HBRIDGE = false;
 constexpr bool FULL_HARDWARE_GPIO_ENABLED = false;
 constexpr bool HARDWARE_GPIO_ENABLED = false;
 constexpr bool MOTOR_FEEDBACK_ENABLED = false;
+#endif
+
+#if defined(ATEA_NODEMCU32S)
+constexpr bool HEATER_HARDWARE_GPIO_ENABLED = true;
+#else
+constexpr bool HEATER_HARDWARE_GPIO_ENABLED = FULL_HARDWARE_GPIO_ENABLED;
 #endif
 
 bool zoneHardwareMapped(int idx) {
@@ -467,6 +493,11 @@ void setup() {
 
   // Load hardware/system config from NVS flash
   loadConfig();
+#if defined(ATEA_NODEMCU32S)
+  sys.heaterOn = false;
+  sys.ledOn = false;
+  Serial.printf("ATEA NodeMCU-32S %s: motor=25/26, lights=27/14, switches=32/33/13, heater=23\n", FIRMWARE_VERSION);
+#endif
 
   if (PROTOTYPE_HBRIDGE) {
     prototypeMotorTimer = xTimerCreate(
@@ -501,7 +532,7 @@ void setup() {
       }
     }
 
-    if (FULL_HARDWARE_GPIO_ENABLED && sys.heaterInstalled) digitalWrite(PIN_HEATER_RELAY, HIGH);
+    if (HEATER_HARDWARE_GPIO_ENABLED && sys.heaterInstalled) digitalWrite(PIN_HEATER_RELAY, HIGH);
 
     if (FULL_HARDWARE_GPIO_ENABLED && sys.windSensorEnabled) {
       pinMode(PIN_WIND_PULSE, INPUT_PULLUP);
@@ -678,8 +709,14 @@ void checkWallControls(unsigned long now) {
   wallCloseStable = wallCloseCandidate;
   const bool lightChanged = wallLightStable != wallLightCandidate;
   wallLightStable = wallLightCandidate;
+#if defined(ATEA_NODEMCU32S)
+  // Momentary LIGHT input toggles only on a debounced press.
+  if (lightChanged && wallLightStable) {
+    sys.ledOn = !sys.ledOn;
+#else
   if (lightChanged) {
     sys.ledOn = wallLightStable;
+#endif
     applyLED(-1);
     stateChanged = true;  // A lights-only edge must also publish/save state.
     Serial.printf("  Wall lights: %s\n", wallLightStable ? "ON" : "OFF");
@@ -1043,7 +1080,7 @@ void applyLED(int zoneIdx) {
 // ══════════════════════════════════════════════════════════════
 
 void applyHeater() {
-  if (!FULL_HARDWARE_GPIO_ENABLED) {
+  if (!HEATER_HARDWARE_GPIO_ENABLED) {
     Serial.println("  SAFE MODE: heater hardware command ignored");
     return;
   }
@@ -1903,6 +1940,11 @@ void prototypeMotorTimerCallback(TimerHandle_t) {
 
 void initMotorOutputsSafe() {
   if (!HARDWARE_GPIO_ENABLED) return;
+#if defined(ATEA_NODEMCU32S)
+  // Active-low heater relay: latch OFF before enabling the output.
+  digitalWrite(PIN_HEATER_RELAY, HIGH);
+  pinMode(PIN_HEATER_RELAY, OUTPUT);
+#endif
   for (int i = 0; i < MAX_ZONES; i++) {
     if (!zoneHardwareMapped(i)) continue;
     // Configure direction pins before writing their inactive level.
@@ -1933,7 +1975,7 @@ void initGPIO() {
     if (!zoneControlEnabled(i)) continue;
     if (MOTOR_FEEDBACK_ENABLED) pinMode(ADC_FEEDBACK[i], INPUT);
   }
-  if (FULL_HARDWARE_GPIO_ENABLED && sys.heaterInstalled) {
+  if (HEATER_HARDWARE_GPIO_ENABLED && sys.heaterInstalled) {
     pinMode(PIN_HEATER_RELAY, OUTPUT); digitalWrite(PIN_HEATER_RELAY, HIGH);
   }
   if (FULL_HARDWARE_GPIO_ENABLED && sys.rainSensorEnabled) pinMode(PIN_RAIN_SENSOR, INPUT);
@@ -1949,8 +1991,10 @@ void initGPIO() {
     wallCloseCandidate = wallCloseStable;
     wallLightCandidate = wallLightStable;
     wallCandidateSince = millis();
+#if !defined(ATEA_NODEMCU32S)
     sys.ledOn = wallLightStable;
-    Serial.printf("✓ Wall controls enabled: OPEN=GPIO21, CLOSE=GPIO22, LIGHT=GPIO1, active LOW\n");
+#endif
+    Serial.printf("Wall controls enabled: OPEN=GPIO%d, CLOSE=GPIO%d, LIGHT=GPIO%d, active LOW\n", WALL_OPEN_PIN, WALL_CLOSE_PIN, WALL_LIGHT_PIN);
   }
   Serial.println("✓ GPIO initialised");
 }
