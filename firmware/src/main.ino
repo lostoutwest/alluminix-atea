@@ -100,6 +100,10 @@
 #include <time.h>
 #if defined(ATEA_NODEMCU32S)
 #include <NimBLEDevice.h>
+#include <freertos/queue.h>
+#include <atomic>
+// Keep TLS and commissioning work off the small NimBLE host stack.
+size_t getArduinoLoopTaskStackSize() { return 12288; }
 using BLEDevice = NimBLEDevice;
 using BLEServer = NimBLEServer;
 using BLECharacteristic = NimBLECharacteristic;
@@ -358,6 +362,16 @@ bool          clockConfigured = false;
 int           lastScheduleMinute = -1;
 BLEServer*    provisioningServer = nullptr;
 BLECharacteristic* provisioningStatus = nullptr;
+#if defined(ATEA_NODEMCU32S)
+struct QueuedBleCommand {
+  uint32_t generation;
+  uint32_t queuedAt;
+  uint16_t connection;
+  char json[513];
+};
+static QueueHandle_t bleCommands = nullptr;
+static std::atomic<uint32_t> bleGeneration{0};
+#endif
 TimerHandle_t prototypeMotorTimer = nullptr;
 volatile int prototypeTimerZone = -1;
 unsigned long travelCalibrationStart[MAX_ZONES] = {};
@@ -420,6 +434,7 @@ const char* hardwareModeName() {
 void startBleProvisioning(bool allowCommissioned = false);
 void stopBleProvisioning();
 void handleBleCommand(const String& message);
+bool saveState();
 void publishBleStatus(const char* type, bool ok, const char* message);
 void checkServiceButton(unsigned long now);
 void enterServiceMode();
@@ -440,6 +455,7 @@ void applyHeater();
 class ProvisioningServerCallbacks : public BLEServerCallbacks {
 #if defined(ATEA_NODEMCU32S)
   void onDisconnect(BLEServer*, NimBLEConnInfo&, int) override {
+    ++bleGeneration; // Discard commands from ended sessions.
 #else
   void onDisconnect(BLEServer*) override {
 #endif
@@ -451,12 +467,22 @@ class ProvisioningServerCallbacks : public BLEServerCallbacks {
 
 class ProvisioningCommandCallbacks : public BLECharacteristicCallbacks {
 #if defined(ATEA_NODEMCU32S)
-  void onWrite(BLECharacteristic* characteristic, NimBLEConnInfo&) override {
+  void onWrite(BLECharacteristic* characteristic, NimBLEConnInfo& peer) override {
+    if (!bleCommands || !peer.isEncrypted()) return;
+    const auto value = characteristic->getValue();
+    if (!value.size() || value.size() > 512) return;
+    QueuedBleCommand command{};
+    command.generation = bleGeneration.load();
+    command.queuedAt = millis();
+    command.connection = peer.getConnHandle();
+    memcpy(command.json, value.data(), value.size());
+    if (xQueueSend(bleCommands, &command, 0) != pdPASS)
+      Serial.println("BLE command queue full; command rejected");
 #else
   void onWrite(BLECharacteristic* characteristic) override {
-#endif
     String raw = characteristic->getValue().c_str();
     if (raw.length() > 0) handleBleCommand(raw);
+#endif
   }
 };
 
@@ -541,6 +567,10 @@ void setup() {
 
   // Keep the control box discoverable after handoff, unpairing, and power cycles.
   // BLE commands remain protected by the encrypted commissioning characteristic.
+#if defined(ATEA_NODEMCU32S)
+  bleCommands = xQueueCreate(3, sizeof(QueuedBleCommand));
+  if (!bleCommands) Serial.println("BLE command queue unavailable");
+#endif
   startBleProvisioning(true);
 
   if (HARDWARE_GPIO_ENABLED) {
@@ -604,6 +634,20 @@ void setup() {
 // ══════════════════════════════════════════════════════════════
 void loop() {
   unsigned long now = millis();
+#if defined(ATEA_NODEMCU32S)
+  // Keep this before OTA servicing so an authenticated updateCancel can run.
+  QueuedBleCommand command;
+  if (bleCommands && xQueueReceive(bleCommands, &command, 0) == pdPASS &&
+      !pendingProvisioningRestart && command.generation == bleGeneration.load() &&
+      provisioningServer && provisioningServer->getPeerInfoByHandle(command.connection).isEncrypted()) {
+    // Do not replay a movement/configuration request after the phone times out.
+    if (millis() - command.queuedAt < 5000UL)
+      handleBleCommand(String(command.json));
+    else
+      publishBleStatus("error", false, "Expired Bluetooth command; retry");
+  }
+  now = millis();
+#endif
   if (serviceWirelessUpdate()) return;
   confirmWirelessBoot();
 
@@ -1219,7 +1263,12 @@ void runSafetyLogic() {
 // ══════════════════════════════════════════════════════════════
 
 void publishState() {
-  StaticJsonDocument<3072> doc;
+  if (!mqtt.connected()) return;
+  // Only called on loopTask. Reuse storage instead of nesting 6 KB on
+  // the task stack inside MQTT/TLS writes.
+  static StaticJsonDocument<3072> doc;
+  static char buf[3072];
+  doc.clear();
   doc["deviceId"]       = DEVICE_ID;
   doc["firmware"]       = FIRMWARE_VERSION;
   doc["status"]         = "online";
@@ -1278,9 +1327,15 @@ void publishState() {
     z["travelMs"] = zones[i].timedTravelMs;
   }
 
-  char buf[3072];
-  serializeJson(doc, buf);
-  mqtt.publish(TOPIC_STATE.c_str(), buf, true);  // retained=true
+  if (doc.overflowed() || measureJson(doc) >= sizeof(buf)) {
+    Serial.println("State JSON exceeds buffer");
+    return;
+  }
+  serializeJson(doc, buf, sizeof(buf));
+  if (!mqtt.publish(TOPIC_STATE.c_str(), buf, true)) {
+    Serial.println("State publish failed");
+    return;
+  }  // retained=true
   Serial.println("  ↑ State published");
 }
 
@@ -1424,7 +1479,7 @@ bool validTopicSegment(const char* value) {
 }
 
 void handleBleCommand(const String& message) {
-  StaticJsonDocument<384> doc;
+  StaticJsonDocument<768> doc;
   if (deserializeJson(doc, message)) {
     publishBleStatus("error", false, "Invalid commissioning message");
     return;
@@ -1493,7 +1548,10 @@ void handleBleCommand(const String& message) {
         publishBleStatus("test", false, "Calibration point must be open or close");
         return;
       }
-      saveState();
+      if (!saveState()) {
+        publishBleStatus("test", false, "Calibration storage write failed");
+        return;
+      }
       if (strcmp(point, "open") == 0 && zones[zoneIdx].timedTravelMs != ACTUATOR_RUNTIME_MS) {
         char message[80];
         snprintf(message, sizeof(message), "100%% endpoint saved; travel %lus", zones[zoneIdx].timedTravelMs / 1000UL);
@@ -1525,7 +1583,10 @@ void handleBleCommand(const String& message) {
       }
       lightPwmCalibration[outputNumber - 1].offDuty = (uint8_t)offDuty;
       lightPwmCalibration[outputNumber - 1].fullDuty = (uint8_t)fullDuty;
-      saveState();
+      if (!saveState()) {
+        publishBleStatus("test", false, "Light calibration storage write failed");
+        return;
+      }
       applyLED(-1);
       stateChanged = true;
       publishBleStatus("test", true, "Light PWM calibration saved");
@@ -1553,7 +1614,11 @@ void handleBleCommand(const String& message) {
     sys.rgbLightingInstalled = doc["rgb"] | false;
     sys.lightingInstalled = sys.warmWhiteInstalled || sys.rgbLightingInstalled;
     for (int i = 0; i < MAX_ZONES; i++) zones[i].enabled = zonesMask & (1U << i);
-    saveState();
+    if (!saveState()) {
+      publishBleStatus("blocks", false, "Hardware configuration storage write failed");
+      return;
+    }
+    stateChanged = true;
     publishBleStatus("blocks", true, HARDWARE_GPIO_ENABLED ? "Hardware blocks saved" : "Blocks saved; GPIO remains in network-only safe mode");
     return;
   }
@@ -1574,14 +1639,27 @@ void handleBleCommand(const String& message) {
       return;
     }
 
-    prefs.begin("atea", false);
-    prefs.putString("wifi_ssid", ssid);
-    prefs.putString("wifi_pass", password);
-    prefs.putString("tenant_id", tenantId);
-    prefs.putString("user_id", userId);
-    prefs.putString("device_id", deviceId);
-    prefs.putBool("commissioned", false);
+    if (!prefs.begin("atea", false)) {
+      publishBleStatus("wifi", false, "Cannot open provisioning storage");
+      return;
+    }
+    bool saved = true;
+    auto saveString = [&](const char* key, const char* value) {
+      const size_t written = prefs.putString(key, value);
+      saved = (written == strlen(value) &&
+               prefs.getString(key, "__atea_missing__") == value) && saved;
+    };
+    saveString("wifi_ssid", ssid);
+    saveString("wifi_pass", password);
+    saveString("tenant_id", tenantId);
+    saveString("user_id", userId);
+    saveString("device_id", deviceId);
+    saved = (prefs.putBool("commissioned", false) == 1) && saved;
     prefs.end();
+    if (!saved) {
+      publishBleStatus("wifi", false, "Provisioning storage write failed; not restarting");
+      return;
+    }
     publishBleStatus("wifi", true, "Wi-Fi saved; device restarting");
     pendingProvisioningRestart = millis() + 1500;
     return;
@@ -1592,10 +1670,18 @@ void handleBleCommand(const String& message) {
       publishBleStatus("handoff", false, "Verify Wi-Fi and cloud connection first");
       return;
     }
-    prefs.begin("atea", false);
-    prefs.putBool("commissioned", true);
+    if (!prefs.begin("atea", false)) {
+      publishBleStatus("handoff", false, "Cannot open provisioning storage");
+      return;
+    }
+    const bool saved = prefs.putBool("commissioned", true) == 1;
     prefs.end();
+    if (!saved) {
+      publishBleStatus("handoff", false, "Commissioning storage write failed");
+      return;
+    }
     deviceCommissioned = true;
+    stateChanged = true;
     publishBleStatus("handoff", true, "Commissioning complete");
     return;
   }
@@ -1866,36 +1952,42 @@ void runSchedules() {
   }
 }
 
-void saveState() {
-  prefs.begin("atea_cfg", false);
-  prefs.putBool("led_on",   sys.ledOn);
-  prefs.putUChar("bri",     sys.brightness);
-  prefs.putUChar("led_r",   sys.ledR);
-  prefs.putUChar("led_g",   sys.ledG);
-  prefs.putUChar("led_b",   sys.ledB);
-  prefs.putUChar("l1_off", lightPwmCalibration[0].offDuty);
-  prefs.putUChar("l1_full", lightPwmCalibration[0].fullDuty);
-  prefs.putUChar("l2_off", lightPwmCalibration[1].offDuty);
-  prefs.putUChar("l2_full", lightPwmCalibration[1].fullDuty);
-  prefs.putBool("heat_on",  sys.heaterOn);
-  prefs.putUChar("heat_tgt",sys.heaterTarget);
-  prefs.putBool("heat_inst",sys.heaterInstalled);
-  prefs.putBool("light_inst",sys.lightingInstalled);
-  prefs.putBool("warm_inst",sys.warmWhiteInstalled);
-  prefs.putBool("rgb_inst",sys.rgbLightingInstalled);
-  prefs.putBool("rain_en",sys.rainSensorEnabled);
-  prefs.putBool("wind_en",sys.windSensorEnabled);
-  prefs.putFloat("wind_thr",sys.windThreshold);
-  prefs.putFloat("wind_rel",sys.windReliefAngle);
-  prefs.putBool("auto_rain",sys.autoCloseRain);
-  prefs.putBool("zones_lock",sys.zonesLocked);
+bool saveState() {
+  if (!prefs.begin("atea_cfg", false)) {
+    Serial.println("Cannot open configuration storage");
+    return false;
+  }
+  bool saved = true;
+  saved = (prefs.putBool("led_on",   sys.ledOn) == 1) && saved;
+  saved = (prefs.putUChar("bri",     sys.brightness) == 1) && saved;
+  saved = (prefs.putUChar("led_r",   sys.ledR) == 1) && saved;
+  saved = (prefs.putUChar("led_g",   sys.ledG) == 1) && saved;
+  saved = (prefs.putUChar("led_b",   sys.ledB) == 1) && saved;
+  saved = (prefs.putUChar("l1_off", lightPwmCalibration[0].offDuty) == 1) && saved;
+  saved = (prefs.putUChar("l1_full", lightPwmCalibration[0].fullDuty) == 1) && saved;
+  saved = (prefs.putUChar("l2_off", lightPwmCalibration[1].offDuty) == 1) && saved;
+  saved = (prefs.putUChar("l2_full", lightPwmCalibration[1].fullDuty) == 1) && saved;
+  saved = (prefs.putBool("heat_on",  sys.heaterOn) == 1) && saved;
+  saved = (prefs.putUChar("heat_tgt",sys.heaterTarget) == 1) && saved;
+  saved = (prefs.putBool("heat_inst",sys.heaterInstalled) == 1) && saved;
+  saved = (prefs.putBool("light_inst",sys.lightingInstalled) == 1) && saved;
+  saved = (prefs.putBool("warm_inst",sys.warmWhiteInstalled) == 1) && saved;
+  saved = (prefs.putBool("rgb_inst",sys.rgbLightingInstalled) == 1) && saved;
+  saved = (prefs.putBool("rain_en",sys.rainSensorEnabled) == 1) && saved;
+  saved = (prefs.putBool("wind_en",sys.windSensorEnabled) == 1) && saved;
+  saved = (prefs.putFloat("wind_thr",sys.windThreshold) == 4) && saved;
+  saved = (prefs.putFloat("wind_rel",sys.windReliefAngle) == 4) && saved;
+  saved = (prefs.putBool("auto_rain",sys.autoCloseRain) == 1) && saved;
+  saved = (prefs.putBool("zones_lock",sys.zonesLocked) == 1) && saved;
   for (int i = 0; i < MAX_ZONES; i++) {
     char key[20];
-    snprintf(key, 20, "z%d_en", i);  prefs.putBool(key, zones[i].enabled);
-    snprintf(key, 20, "z%d_ang", i); prefs.putFloat(key, zones[i].angleDeg);
-    snprintf(key, 20, "z%d_tms", i); prefs.putULong(key, zones[i].timedTravelMs);
+    snprintf(key, 20, "z%d_en", i);  saved = (prefs.putBool(key, zones[i].enabled) == 1) && saved;
+    snprintf(key, 20, "z%d_ang", i); saved = (prefs.putFloat(key, zones[i].angleDeg) == 4) && saved;
+    snprintf(key, 20, "z%d_tms", i); saved = (prefs.putULong(key, zones[i].timedTravelMs) == 4) && saved;
   }
   prefs.end();
+  if (!saved) Serial.println("Configuration storage write failed");
+  return saved;
 }
 
 // ══════════════════════════════════════════════════════════════
