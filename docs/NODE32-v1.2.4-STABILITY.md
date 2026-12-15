@@ -55,3 +55,13 @@ Automatic download entry returned normal boot 0x13. No fresh NVS backup or flash
 COM21 identified an ESP32-D0WD-V3 rev 3.1. The on-device partition table matched the build. OTA sequence 1 had valid CRC and state 2, selecting ota_0 at 0x10000. Saved 20,480 bytes from 0x9000 to Documents/Atea-Node32-Backup/d384786-pre-nvs.bin with SHA-256 sidecar. Local MD5 matched the device NVS digest. Raw backups remain outside Git.
 
 A later pre-write check did not pass and Windows subsequently returned error 31 opening COM21. No application write began. Re-read and verify current NVS and OTA metadata on reconnection before writing. Hardware tests remain pending.
+
+### Successful application flash and Windows bench follow-up
+
+Manual BOOT assist and 115200 baud succeeded. Immediately before writing, rechecked board identity, partition table and OTA records. Saved and verified 20,480 bytes in Documents/Atea-Node32-Backup/976cc75-46fe948b779e-nvs.bin with SHA-256 sidecar. Wrote only the 1,384,640-byte diagnostic application from 976cc75 at 0x10000. Verified device image digest and unchanged 0x8000 through 0xffff before reset. No bulk erase. Backup indicated rain enabled despite no assigned rain GPIO. Setting preserved, sensor operation unverified.
+
+Windows unpaired command received GATT error 5. Explicit pairing succeeded. Some reconnects returned a 20-byte status prefix, sometimes followed by a complete response. Reading the encrypted status characteristic recovered 247 bytes. Client-reported MTU 23 at connection and firmware last MTU 512 were sampled at different times. This does not establish the phone failure cause. App source now checks a matching readback for a pending status request only. No command replay. Run node test/ble-status.mjs and tsc -b. Both passed locally. No phone deployment.
+
+Windows BLE test repeated the existing hardware block flags ten consecutive times with positive acknowledgements. MQTT was online in serial samples and status after reconnect. Observed host and loop stack low-water samples reached 3520 and 7360 bytes respectively. A separate reset booted v1.2.4, joined Wi-Fi and MQTT and returned valid cloud-connected status on two Windows connections. No panic observed in these samples.
+
+Still a candidate. Verify phone pairing and installer flow, persisted settings independently after restart, retained MQTT state, offline recovery, physical outputs and other release gates above. Same-value saves cannot prove a changed setting persists.

@@ -203,7 +203,7 @@ class BleProvisioningService {
         device.deviceId,
         SERVICE_UUID,
         STATUS_UUID,
-        (value) => this.onStatus(dataViewToText(value)),
+        (value) => void this.onStatus(value),
       );
 
       activeStage = "verifying";
@@ -353,7 +353,29 @@ class BleProvisioningService {
     return message;
   }
 
-  private onStatus(raw: string) {
+  private async onStatus(value: DataView) {
+    let raw = dataViewToText(value);
+    // A reconnect can deliver only MTU - 3 bytes. Read back the stored
+    // value once, without resending a command that may already have run.
+    if (value.byteLength && !raw.trimEnd().endsWith("}")) {
+      const id = this.state.device?.deviceId;
+      const pending = this.waiters.get("status");
+      // Never use a cached characteristic as proof of a successful save.
+      if (!id || !pending || !raw.startsWith('{"type":"status"')) return;
+      try {
+        const full = await BleClient.read(id, SERVICE_UUID, STATUS_UUID);
+        if (this.state.device?.deviceId !== id || pending !== this.waiters.get("status")
+          || full.byteLength <= value.byteLength) return;
+        for (let i = 0; i < value.byteLength; i++) {
+          if (value.getUint8(i) !== full.getUint8(i)) return;
+        }
+        raw = dataViewToText(full);
+        if (JSON.parse(raw).type !== "status") return;
+      } catch {
+        // Leave the original request timeout in charge of failed reads.
+        return;
+      }
+    }
     try {
       const message = JSON.parse(raw) as BleProvisioningMessage;
       this.patch({ lastMessage: message, error: message.ok ? undefined : message.message });
