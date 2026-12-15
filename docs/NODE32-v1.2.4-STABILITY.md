@@ -49,3 +49,9 @@ COM21 at 115200 showed six v1.2.3 panics in 65 seconds. A second capture twice s
 The Node32 loop now reports cumulative links, authentication events, latest encryption flag, MTU, disconnect count and raw reason every ten seconds when serviced. hostFree is the host stack low-water mark sampled on authentication or write (zero before sampling). loopFree is the loop stack low-water mark. Heap and MQTT connection state are included. These are independent snapshots, not a synchronized event trace. No payloads or peer identifiers are logged by this diagnostic.
 
 Automatic download entry returned normal boot 0x13. No fresh NVS backup or flash completed during these attempts. Enter download mode manually, verify board, partition layout and active slot, back up and hash current NVS, then write only the application. All hardware release gates above remain open.
+
+### Manual download-mode retry
+
+COM21 identified an ESP32-D0WD-V3 rev 3.1. The on-device partition table matched the build. OTA sequence 1 had valid CRC and state 2, selecting ota_0 at 0x10000. Saved 20,480 bytes from 0x9000 to Documents/Atea-Node32-Backup/d384786-pre-nvs.bin with SHA-256 sidecar. Local MD5 matched the device NVS digest. Raw backups remain outside Git.
+
+A later pre-write check did not pass and Windows subsequently returned error 31 opening COM21. No application write began. Re-read and verify current NVS and OTA metadata on reconnection before writing. Hardware tests remain pending.
