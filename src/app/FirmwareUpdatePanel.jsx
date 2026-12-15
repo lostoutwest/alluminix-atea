@@ -29,7 +29,7 @@ export default function FirmwareUpdatePanel({connected}) {
   const button={padding:'12px 14px',margin:'8px 8px 0 0',borderRadius:10,border:'1px solid #c4a87a66',background:'#c4a87a18',color:'inherit',font:'inherit'};
   return <section aria-label="Controller firmware update" style={{marginTop:18,padding:16,border:'1px solid #36322d',borderRadius:14}}>
     <h3 style={{marginTop:0}}>Wireless firmware update</h3>
-    <p style={{fontSize:13}}>ESP32-C6 Nano · choose, transfer, then verify.</p>
+    <p style={{fontSize:13}}>ATEA controller - choose, transfer, then verify.</p>
     <ol style={{fontSize:12,paddingLeft:20}}>{steps.map((label,i)=><li key={label} aria-current={i===step?'step':undefined} style={{opacity:i===step?1:0.55}}>{label}</li>)}</ol>
     {verified?<div role="status"><strong>Version verified: {pkg.version}</strong><p>{before.deviceId} reports the expected firmware. Check roof switches, lights and heater before returning to service.</p><button style={button} onClick={()=>{setVerified(false);setPkg(null);setBefore(null);setStep(0);}}>Another update</button></div>:<>
       {!session&&step<2&&<><label>Choose the supplied .atea package<input style={{display:'block',marginTop:8,maxWidth:'100%'}} type="file" accept=".atea" disabled={busy} onChange={e=>e.target.files?.[0]&&choose(e.target.files[0])}/></label>
