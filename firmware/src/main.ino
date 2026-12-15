@@ -371,6 +371,10 @@ struct QueuedBleCommand {
 };
 static QueueHandle_t bleCommands = nullptr;
 static std::atomic<uint32_t> bleGeneration{0};
+// Keep formatting and UART output off the NimBLE host stack.
+static std::atomic<uint32_t> bleLinks{0}, bleAuthEvents{0}, bleMtu{0}, bleHostFree{0};
+static std::atomic<int> bleReason{0};
+static std::atomic<bool> bleEncrypted{false};
 #endif
 TimerHandle_t prototypeMotorTimer = nullptr;
 volatile int prototypeTimerZone = -1;
@@ -454,7 +458,20 @@ void applyHeater();
 
 class ProvisioningServerCallbacks : public BLEServerCallbacks {
 #if defined(ATEA_NODEMCU32S)
-  void onDisconnect(BLEServer*, NimBLEConnInfo&, int) override {
+  void onConnect(BLEServer*, NimBLEConnInfo& peer) override {
+    bleEncrypted = peer.isEncrypted();
+    bleMtu = peer.getMTU();
+    ++bleLinks;
+  }
+  void onMTUChange(uint16_t mtu, NimBLEConnInfo&) override { bleMtu = mtu; }
+  void onAuthenticationComplete(NimBLEConnInfo& peer) override {
+    bleEncrypted = peer.isEncrypted();
+    bleHostFree = uxTaskGetStackHighWaterMark(nullptr);
+    ++bleAuthEvents;
+  }
+  void onDisconnect(BLEServer*, NimBLEConnInfo&, int reason) override {
+    bleReason = reason;
+    bleEncrypted = false;
     ++bleGeneration; // Discard commands from ended sessions.
 #else
   void onDisconnect(BLEServer*) override {
@@ -478,6 +495,7 @@ class ProvisioningCommandCallbacks : public BLECharacteristicCallbacks {
     memcpy(command.json, value.data(), value.size());
     if (xQueueSend(bleCommands, &command, 0) != pdPASS)
       Serial.println("BLE command queue full; command rejected");
+    bleHostFree = uxTaskGetStackHighWaterMark(nullptr);
 #else
   void onWrite(BLECharacteristic* characteristic) override {
     String raw = characteristic->getValue().c_str();
@@ -636,6 +654,14 @@ void loop() {
   unsigned long now = millis();
 #if defined(ATEA_NODEMCU32S)
   // Keep this before OTA servicing so an authenticated updateCancel can run.
+  static uint32_t lastReport = 0;
+  if (now - lastReport >= 10000UL) {
+    lastReport = now;
+    Serial.printf("BLE links=%u authEvents=%u encrypted=%d lastMTU=%u disconnects=%u lastReason=%d hostFree=%u loopFree=%u heap=%u mqtt=%d\n",
+                  bleLinks.load(), bleAuthEvents.load(), int(bleEncrypted.load()), bleMtu.load(),
+                  bleGeneration.load(), bleReason.load(), bleHostFree.load(),
+                  unsigned(uxTaskGetStackHighWaterMark(nullptr)), ESP.getFreeHeap(), int(mqtt.connected()));
+  }
   QueuedBleCommand command;
   if (bleCommands && xQueueReceive(bleCommands, &command, 0) == pdPASS &&
       !pendingProvisioningRestart && command.generation == bleGeneration.load() &&

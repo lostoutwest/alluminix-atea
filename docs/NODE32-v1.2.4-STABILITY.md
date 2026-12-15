@@ -39,3 +39,13 @@ Build from the local Atea-NodeMCU32S project:
 python firmware/scripts/package_node32.py
 ```
 Only package after successful build of the current source. The private device header is required locally and intentionally excluded from Git. CI uses its example header and therefore does not validate live credentials.
+
+## COM21 follow-up, 15 December 2026 NZ
+
+Base d384786 and the subsequent Node32 diagnostic build both compiled with PlatformIO Core 6.2.0. Incremental build and packaging succeeded. Diagnostic build uses 66,944 bytes static RAM and 1,366,501 bytes reported flash. Local application SHA-256 is ae6a5d591b01c6bdde65de07dc22d47bcdd62abe32a4c7215acf1e6bc52fe980. Keep provisioned images local. Three package tests passed. Native boot and wall tests require g++ which was unavailable. Clean build and CI remain unverified.
+
+COM21 at 115200 showed six v1.2.3 panics in 65 seconds. A second capture twice showed MQTT connected then a Core 1 loopTask stack canary panic and restart. Windows detected one ATEA service advertisement. Resets interrupt BLE even without installer writes. Discovery alone cannot verify pairing or the phone handshake.
+
+The Node32 loop now reports cumulative links, authentication events, latest encryption flag, MTU, disconnect count and raw reason every ten seconds when serviced. hostFree is the host stack low-water mark sampled on authentication or write (zero before sampling). loopFree is the loop stack low-water mark. Heap and MQTT connection state are included. These are independent snapshots, not a synchronized event trace. No payloads or peer identifiers are logged by this diagnostic.
+
+Automatic download entry returned normal boot 0x13. No fresh NVS backup or flash completed during these attempts. Enter download mode manually, verify board, partition layout and active slot, back up and hash current NVS, then write only the application. All hardware release gates above remain open.
