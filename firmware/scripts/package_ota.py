@@ -9,15 +9,24 @@ import hashlib
 import json
 import re
 import struct
+import os
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 
 ROOT = Path(__file__).resolve().parents[1]
 HARDWARE = "atea-c6-nano-hbridge-v1"
 HEADER_SIZE = 512
-MAGIC = b"ATEAOTA1\n"
+MAGIC = b"ATEAOTA2\n"
 MAX_SIZE = 0x600000
 
 
-def make_package(image: bytes, version: str) -> bytes:
+def signing_payload(hardware: str, version: str, size: int, digest: str) -> bytes:
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,48}", version):
+        raise ValueError("Invalid firmware version")
+    return f"ATEAOTA2\n{hardware}\n{version}\n{size}\n{digest}".encode("ascii")
+
+
+def make_package(image: bytes, version: str, private_key_pem: bytes) -> bytes:
     # Espressif image header: magic at 0, target chip ID uint16 at 12.
     if len(image) < 288 or len(image) > MAX_SIZE or image[0] != 0xE9:
         raise ValueError("Not a supported application image")
@@ -32,6 +41,11 @@ def make_package(image: bytes, version: str) -> bytes:
         "size": len(image),
         "sha256": hashlib.sha256(image).hexdigest(),
     }
+    key = serialization.load_pem_private_key(private_key_pem, password=None)
+    if not isinstance(key, ec.EllipticCurvePrivateKey) or not isinstance(key.curve, ec.SECP256R1):
+        raise ValueError("OTA signing requires an ECDSA P-256 key")
+    payload = signing_payload(HARDWARE, version, len(image), metadata["sha256"])
+    metadata["signature"] = key.sign(payload, ec.ECDSA(hashes.SHA256())).hex()
     header = MAGIC + json.dumps(metadata, separators=(",", ":")).encode()
     if len(header) >= HEADER_SIZE:
         raise ValueError("Package metadata too long")
@@ -42,7 +56,10 @@ def main():
     source = (ROOT / "src/main.ino").read_text()
     version = re.search(r'#define FIRMWARE_VERSION\s+"([^"]+)"', source)[1]
     image_path = ROOT / ".pio/build/esp32c6_nano_hbridge/firmware.bin"
-    package = make_package(image_path.read_bytes(), version)
+    key_path = os.environ.get("ATEA_OTA_SIGNING_KEY")
+    if not key_path:
+        raise SystemExit("Set ATEA_OTA_SIGNING_KEY to the private P-256 PEM file kept outside the repository")
+    package = make_package(image_path.read_bytes(), version, Path(key_path).read_bytes())
     output = ROOT / f"Atea-C6-Nano-{version}.atea"
     output.write_bytes(package)
     print(f"Created {output.name} ({len(package)} bytes)")

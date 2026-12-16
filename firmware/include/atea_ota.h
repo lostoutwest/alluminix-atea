@@ -4,6 +4,7 @@
 #include <esp_app_desc.h>
 #include <esp_system.h>
 #include <mbedtls/sha256.h>
+#include <mbedtls/pk.h>
 #include <mbedtls/version.h>
 #include <atomic>
 #include <freertos/semphr.h>
@@ -30,8 +31,8 @@ static constexpr const char* OTA_HARDWARE = "atea-c6-nano-hbridge-v1";
 static SemaphoreHandle_t otaMotorMutex = nullptr;
 struct OtaMotorGuard {
   bool locked;
-  OtaMotorGuard() : locked(otaMotorMutex && xSemaphoreTake(otaMotorMutex, portMAX_DELAY) == pdTRUE) {}
-  ~OtaMotorGuard() { if (locked) xSemaphoreGive(otaMotorMutex); }
+  OtaMotorGuard() : locked(otaMotorMutex && xSemaphoreTakeRecursive(otaMotorMutex, portMAX_DELAY) == pdTRUE) {}
+  ~OtaMotorGuard() { if (locked) xSemaphoreGiveRecursive(otaMotorMutex); }
 };
 
 bool otaControlPaused() {
@@ -124,6 +125,48 @@ $('cancel').onclick=async()=>{if(uploadRequest){uploadRequest.abort();uploadRequ
 </script></html>
 )ATEA";
 
+// Public trust anchor is supplied at USB build time. No key means OTA fails
+// closed; never generate a production signing key on the controller or in CI.
+#ifndef ATEA_OTA_PUBLIC_KEY_PEM
+#define ATEA_OTA_PUBLIC_KEY_PEM ""
+#endif
+bool otaVerifyManifest(JsonDocument& manifest) {
+  const char* version = manifest["version"] | "";
+  const char* digest = manifest["sha256"] | "";
+  const char* signatureHex = manifest["signature"] | "";
+  const size_t versionLength = strlen(version), signatureLength = strlen(signatureHex);
+  if (versionLength == 0 || versionLength > 48 || strlen(digest) != 64 ||
+      signatureLength < 16 || signatureLength > 144 || signatureLength % 2) return false;
+  for (size_t i = 0; i < versionLength; ++i)
+    if (!isalnum((unsigned char)version[i]) && version[i] != '.' && version[i] != '_' && version[i] != '-') return false;
+  for (size_t i = 0; i < 64; ++i)
+    if (!isxdigit((unsigned char)digest[i]) || (digest[i] >= 'A' && digest[i] <= 'F')) return false;
+  uint8_t signature[72];
+  for (size_t i = 0; i < signatureLength; i += 2) {
+    if (!isxdigit((unsigned char)signatureHex[i]) || !isxdigit((unsigned char)signatureHex[i+1])) return false;
+    char byte[] = {signatureHex[i], signatureHex[i+1], 0};
+    signature[i / 2] = strtoul(byte, nullptr, 16);
+  }
+  char payload[224];
+  const int length = snprintf(payload, sizeof(payload), "ATEAOTA2\n%s\n%s\n%u\n%s",
+    OTA_HARDWARE, version, (unsigned int)otaExpectedBytes, digest);
+  if (length <= 0 || (size_t)length >= sizeof(payload)) return false;
+  uint8_t hash[32];
+#if MBEDTLS_VERSION_MAJOR >= 3
+  if (mbedtls_sha256((const uint8_t*)payload, length, hash, 0) != 0) return false;
+#else
+  if (mbedtls_sha256_ret((const uint8_t*)payload, length, hash, 0) != 0) return false;
+#endif
+  const char* publicKey = ATEA_OTA_PUBLIC_KEY_PEM;
+  mbedtls_pk_context key;
+  mbedtls_pk_init(&key);
+  const bool valid = mbedtls_pk_parse_public_key(&key, (const uint8_t*)publicKey, strlen(publicKey) + 1) == 0 &&
+    mbedtls_pk_can_do(&key, MBEDTLS_PK_ECDSA) && mbedtls_pk_get_bitlen(&key) == 256 &&
+    mbedtls_pk_verify(&key, MBEDTLS_MD_SHA256, hash, sizeof(hash), signature, signatureLength / 2) == 0;
+  mbedtls_pk_free(&key);
+  return valid;
+}
+
 void otaUpload() {
   HTTPUpload& upload = otaServer.upload();
   if (upload.status == UPLOAD_FILE_START) {
@@ -144,8 +187,8 @@ void otaUpload() {
       memcpy(otaHeader + otaHeaderUsed, upload.buf, take);
       otaHeaderUsed += take; offset += take;
       if (otaHeaderUsed < sizeof(otaHeader)) return;
-      if (memcmp(otaHeader, "ATEAOTA1\n", 9) != 0) { otaFail("Select an Atea .atea package, not a factory binary"); return; }
-      StaticJsonDocument<384> manifest;
+      if (memcmp(otaHeader, "ATEAOTA2\n", 9) != 0) { otaFail("Select an Atea .atea package, not a factory binary"); return; }
+      StaticJsonDocument<768> manifest;
       if (deserializeJson(manifest, otaHeader + 9, sizeof(otaHeader) - 9) ||
           strcmp(manifest["hardware"] | "", OTA_HARDWARE) != 0) { otaFail("Package is not for this controller hardware"); return; }
       otaExpectedBytes = manifest["size"] | 0U;
@@ -154,6 +197,7 @@ void otaUpload() {
       if (!otaTarget || otaExpectedBytes < 288 || otaExpectedBytes > otaTarget->size || otaExpectedSha.length() != 64) {
         otaFail("Invalid image size, checksum, or OTA partition layout"); return;
       }
+      if (!otaVerifyManifest(manifest)) { otaFail("Invalid signature or OTA public key not configured"); return; }
       if (esp_ota_begin(otaTarget, otaExpectedBytes, &otaHandle) != ESP_OK) { otaFail("Cannot open inactive firmware slot"); return; }
       otaReceiving = true; otaHashStart();
     }

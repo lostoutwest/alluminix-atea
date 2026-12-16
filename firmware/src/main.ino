@@ -97,6 +97,8 @@
 #include <ArduinoJson.h>
 #include <Preferences.h>
 #include <time.h>
+#include <atomic>
+#include <freertos/queue.h>
 #include <BLEDevice.h>
 #include <BLEServer.h>
 #include <BLEUtils.h>
@@ -104,7 +106,7 @@
 #include "secrets.device.h"
 
 // ── DEVICE IDENTITY ────────────────────────────────────────────
-#define FIRMWARE_VERSION    "v1.1.0-ota"
+#define FIRMWARE_VERSION    "v1.1.1-security"
 #define HARDWARE_REV        "r1"
 #define MAX_ZONES           4
 #define MAX_SCHEDULES       8
@@ -116,8 +118,8 @@
 #define DEFAULT_WIFI_PASS   "YourWiFiPassword"
 #define DEFAULT_DEVICE_ID   "HVN-00001"
 
-// BLE commissioning service. The PIN is generated per device on first boot,
-// stored in NVS, and should be printed on the control-box setup label.
+// BLE commissioning uses the unique six-digit INSTALLER_ACCESS_PIN supplied
+// in the ignored device secrets header and printed on the control-box label.
 #define BLE_SERVICE_UUID         "7f8a0001-6c3d-4a9b-8e2f-47c3a8d10001"
 #define BLE_COMMAND_UUID         "7f8a0002-6c3d-4a9b-8e2f-47c3a8d10001"
 #define BLE_STATUS_UUID          "7f8a0003-6c3d-4a9b-8e2f-47c3a8d10001"
@@ -330,7 +332,13 @@ bool          clockConfigured = false;
 int           lastScheduleMinute = -1;
 BLEServer*    provisioningServer = nullptr;
 BLECharacteristic* provisioningStatus = nullptr;
+struct BleCommand { char payload[512]; };
+QueueHandle_t bleCommandQueue = nullptr;
+std::atomic<bool> bleDisconnected{false};
+portMUX_TYPE windMux = portMUX_INITIALIZER_UNLOCKED;
 TimerHandle_t prototypeMotorTimer = nullptr;
+TimerHandle_t feedbackMotorTimer = nullptr;
+std::atomic<bool> motorStopRequested[MAX_ZONES]{};
 volatile int prototypeTimerZone = -1;
 unsigned long travelCalibrationStart[MAX_ZONES] = {};
 bool travelCalibrationPending[MAX_ZONES] = {};
@@ -387,6 +395,7 @@ void enterServiceMode();
 void initMotorOutputsSafe();
 void checkWallControls(unsigned long now);
 void prototypeMotorTimerCallback(TimerHandle_t timer);
+void feedbackMotorTimerCallback(TimerHandle_t timer);
 void maintainWiFi(unsigned long now);
 void runSchedules();
 void loadSchedules();
@@ -395,21 +404,35 @@ void handleScheduleCommand(JsonDocument& doc);
 void applyScene(const char* sceneId, JsonDocument* overrides = nullptr);
 void IRAM_ATTR windISR();
 void stopZone(int idx);
+void monitorZones();
 void applyHeater();
 #include "atea_ota.h"
 
-class ProvisioningServerCallbacks : public BLEServerCallbacks {
-  void onDisconnect(BLEServer*) override {
-    if (bleProvisioningActive) {
-      BLEDevice::startAdvertising();
-    }
+class ProvisioningSecurityCallbacks : public BLESecurityCallbacks {
+#if defined(CONFIG_NIMBLE_ENABLED)
+  void onAuthenticationComplete(ble_gap_conn_desc* desc, int status) override {
+    if (desc && (status != 0 || !desc->sec_state.encrypted || !desc->sec_state.authenticated))
+      provisioningServer->disconnect(desc->conn_handle);
   }
+#elif defined(CONFIG_BLUEDROID_ENABLED)
+  void onAuthenticationComplete(esp_ble_auth_cmpl_t auth) override {
+    if (!auth.success || !(auth.auth_mode & ESP_LE_AUTH_REQ_MITM))
+      esp_ble_gap_disconnect(auth.bd_addr);
+  }
+#endif
+};
+
+class ProvisioningServerCallbacks : public BLEServerCallbacks {
+  void onDisconnect(BLEServer*) override { bleDisconnected.store(true); }
 };
 
 class ProvisioningCommandCallbacks : public BLECharacteristicCallbacks {
   void onWrite(BLECharacteristic* characteristic) override {
     String raw = characteristic->getValue();
-    if (raw.length() > 0) handleBleCommand(raw);
+    if (!bleCommandQueue || raw.length() == 0 || raw.length() >= sizeof(BleCommand::payload)) return;
+    BleCommand command{};
+    memcpy(command.payload, raw.c_str(), raw.length());
+    xQueueSend(bleCommandQueue, &command, 0);
   }
 };
 
@@ -454,7 +477,8 @@ emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
 // ══════════════════════════════════════════════════════════════
 void setup() {
   Serial.begin(115200);
-  otaMotorMutex = xSemaphoreCreateMutex();
+  otaMotorMutex = xSemaphoreCreateRecursiveMutex();
+  bleCommandQueue = xQueueCreate(8, sizeof(BleCommand));
   // Put both H-bridge inputs in the inactive state before BLE, Wi-Fi or NVS
   // setup can delay the rest of startup.
   initMotorOutputsSafe();
@@ -481,14 +505,21 @@ void setup() {
     }
   }
 
+  if (MOTOR_FEEDBACK_ENABLED) {
+    feedbackMotorTimer = xTimerCreate("feedbackStop", pdMS_TO_TICKS(200), pdTRUE, nullptr, feedbackMotorTimerCallback);
+    if (!feedbackMotorTimer || xTimerStart(feedbackMotorTimer, 0) != pdPASS) {
+      feedbackMotorTimer = nullptr;
+      Serial.println("FATAL: feedback safety timer unavailable; relay commands disabled");
+    }
+  }
+
   if (SERVICE_BUTTON_PIN >= 0) {
     pinMode(SERVICE_BUTTON_PIN, INPUT_PULLUP);
     Serial.printf("Service button enabled on GPIO %d; hold for 10 seconds to reopen BLE setup\n", SERVICE_BUTTON_PIN);
   }
 
-  // Keep the control box discoverable after handoff, unpairing, and power cycles.
-  // BLE commands remain protected by the encrypted commissioning characteristic.
-  startBleProvisioning(true);
+  // Commissioned controllers reopen setup only through local service controls.
+  startBleProvisioning();
 
   if (HARDWARE_GPIO_ENABLED) {
     initGPIO();
@@ -551,10 +582,19 @@ void setup() {
 // ══════════════════════════════════════════════════════════════
 void loop() {
   unsigned long now = millis();
+  if (bleDisconnected.exchange(false)) {
+    if (bleCommandQueue) xQueueReset(bleCommandQueue);
+    if (bleProvisioningActive) BLEDevice::startAdvertising();
+  }
+  // Only this task executes BLE operations, motor state, and NVS writes.
+  BleCommand command;
+  if (bleCommandQueue && xQueueReceive(bleCommandQueue, &command, 0) == pdTRUE)
+    handleBleCommand(String(command.payload));
+  monitorZones();
   if (serviceWirelessUpdate()) return;
   confirmWirelessBoot();
 
-  if (pendingProvisioningRestart > 0 && now >= pendingProvisioningRestart) {
+  if (pendingProvisioningRestart != 0 && (int32_t)(now - pendingProvisioningRestart) >= 0) {
     ESP.restart();
   }
 
@@ -587,8 +627,11 @@ void loop() {
   // ── Wind speed calculation every 3s ──
   if (FULL_HARDWARE_GPIO_ENABLED && sys.windSensorEnabled && now - sensors.lastWindCalc > 3000) {
     float elapsed = (now - sensors.lastWindCalc) / 1000.0f;
-    sensors.windSpeedKmh = (sensors.windPulses / elapsed) / WIND_PULSES_PER_KMH;
+    portENTER_CRITICAL(&windMux);
+    const unsigned long pulses = sensors.windPulses;
     sensors.windPulses = 0;
+    portEXIT_CRITICAL(&windMux);
+    sensors.windSpeedKmh = (pulses / elapsed) / WIND_PULSES_PER_KMH;
     sensors.lastWindCalc = now;
   }
 
@@ -842,10 +885,12 @@ void moveZoneTo(int idx, float targetDeg) {
   if (!motorGuard.locked) return;
   if (otaControlPaused() || otaRearmWall) return;
   if (!zoneControlEnabled(idx)) return;
+  if (MOTOR_FEEDBACK_ENABLED && !feedbackMotorTimer) return;
   if (!HARDWARE_GPIO_ENABLED) {
     Serial.printf("  SAFE MODE: Zone %d hardware command ignored\n", idx + 1);
     return;
   }
+  motorStopRequested[idx].store(false);
   targetDeg = constrain(targetDeg, zones[idx].closeLimit, zones[idx].openLimit);
 
   if (PROTOTYPE_HBRIDGE) {
@@ -887,16 +932,20 @@ void moveZoneTo(int idx, float targetDeg) {
     }
     zones[idx].targetAngle = targetDeg;
     zones[idx].isOpen = targetDeg > zones[idx].closeLimit + 1.0f;
-    if (prototypeMotorTimer) {
-      xTimerChangePeriod(prototypeMotorTimer, pdMS_TO_TICKS(zones[idx].prototypeRunMs), 0);
-      xTimerStart(prototypeMotorTimer, 0);
-    }
     prototypeTimerZone = idx;
+    if (xTimerChangePeriod(prototypeMotorTimer, pdMS_TO_TICKS(zones[idx].prototypeRunMs), 0) != pdPASS ||
+        xTimerStart(prototypeMotorTimer, 0) != pdPASS) {
+      stopZone(idx);
+      Serial.println("C6 move stopped: could not arm safety timer");
+      return;
+    }
     Serial.printf("  Zone %d C6 TIMED %s to %.0f%% for at most %lu ms\n", idx + 1, requestedDirection > 0 ? "OPEN" : "CLOSE", ((targetDeg - zones[idx].closeLimit) / travel) * 100.0f, zones[idx].prototypeRunMs);
     stateChanged = true;
     return;
   }
 
+  if (zones[idx].moving && abs(zones[idx].targetAngle - targetDeg) < 0.1f) return;
+  stopZone(idx);
   zones[idx].targetAngle = targetDeg;
   float current = readFeedbackDeg(idx);
   float diff = targetDeg - current;
@@ -925,54 +974,36 @@ void moveZoneTo(int idx, float targetDeg) {
   zones[idx].direction = diff > 0 ? 1 : -1;
   zones[idx].moveStart = millis();
   zones[idx].isOpen    = (targetDeg > 5.0f);
-  zones[idx].angleDeg  = targetDeg;
-
-  // The C6 prototype has no position feedback. It runs until a STOP command,
-  // reversal, or the global actuator safety timeout. Full hardware continues
-  // to use closed-loop feedback monitoring.
-  if (MOTOR_FEEDBACK_ENABLED) {
-    xTaskCreate(monitorZoneTask, "zoneMonitor", 2048, (void*)(intptr_t)idx, 1, NULL);
-  }
+  zones[idx].angleDeg = current;
 }
 
-// FreeRTOS task: monitors feedback and stops actuator when target reached
-void monitorZoneTask(void* param) {
-  int idx = (intptr_t)param;
-  float target = zones[idx].targetAngle;
-  TickType_t start = xTaskGetTickCount();
-
-  while (zones[idx].moving) {
-    float current = readFeedbackDeg(idx);
-    float diff = abs(current - target);
-
-    Serial.printf("    Zone %d feedback: %.1f° → target %.1f° (diff %.1f°)\n", idx+1, current, target, diff);
-
-    if (diff < 3.0f) {
-      stopZone(idx);
+// One feedback monitor on the main task: no duplicate tasks or shared zone writers.
+void monitorZones() {
+  for (int idx = 0; idx < MAX_ZONES; ++idx) {
+    if (!zones[idx].moving) continue;
+    if (motorStopRequested[idx].exchange(false)) {stopZone(idx);continue;}
+    if (PROTOTYPE_HBRIDGE) {
+      OtaMotorGuard guard;
+      if (guard.locked && millis() - zones[idx].moveStart >= zones[idx].prototypeRunMs)
+        stopZone(idx);
+    } else if (MOTOR_FEEDBACK_ENABLED) {
+      const float current = readFeedbackDeg(idx);
       zones[idx].angleDeg = current;
-      Serial.printf("  ✓ Zone %d reached %.1f°\n", idx+1, current);
-      stateChanged = true;
-      break;
+      const float remaining = (zones[idx].targetAngle - current) * zones[idx].direction;
+      if (remaining <= 3.0f || millis() - zones[idx].moveStart >= ACTUATOR_RUNTIME_MS)
+        stopZone(idx);
     }
-
-    // Timeout check
-    if ((xTaskGetTickCount() - start) > pdMS_TO_TICKS(ACTUATOR_RUNTIME_MS)) {
-      stopZone(idx);
-      Serial.printf("  ⚠ Zone %d timeout\n", idx+1);
-      break;
-    }
-
-    vTaskDelay(pdMS_TO_TICKS(200)); // Check every 200ms
   }
-  vTaskDelete(NULL);
 }
 
 void stopZone(int idx) {
-  if (!zoneControlEnabled(idx)) return;
+  OtaMotorGuard motorGuard;
+  if (!motorGuard.locked || !zoneHardwareMapped(idx)) return;
   if (!HARDWARE_GPIO_ENABLED) {
     zones[idx].moving = false;
     return;
   }
+  if (MOTOR_FEEDBACK_ENABLED && zones[idx].moving) zones[idx].angleDeg = readFeedbackDeg(idx);
   if (PROTOTYPE_HBRIDGE && zones[idx].moving) {
     const unsigned long elapsed = min(millis() - zones[idx].moveStart, zones[idx].prototypeRunMs);
     const float span = max(1.0f, zones[idx].openLimit - zones[idx].closeLimit);
@@ -989,6 +1020,7 @@ void stopZone(int idx) {
     digitalWrite(RELAY_RETRACT[idx], LOW);
   }
   if (PROTOTYPE_HBRIDGE && prototypeTimerZone == idx) prototypeTimerZone = -1;
+  motorStopRequested[idx].store(false);
   zones[idx].moving = false;
   zones[idx].direction = 0;
   stateChanged = true;
@@ -1032,7 +1064,7 @@ void applyLED(int zoneIdx) {
 
   for (int i = start; i < end; i++) {
     if (zones[i].enabled || zoneIdx == -1) {
-      ledcWrite(PWM_CHANNEL_BASE + i, pwmVal);
+      ledcWriteChannel(PWM_CHANNEL_BASE + i, pwmVal);
     }
   }
   Serial.printf("  LED → %s %d%% (PWM %d)\n", sys.ledOn?"ON":"OFF", sys.brightness, pwmVal);
@@ -1273,15 +1305,21 @@ void publishBleStatus(const char* type, bool ok, const char* message) {
 }
 
 void startBleProvisioning(bool allowCommissioned) {
-  (void)allowCommissioned;
+  if ((deviceCommissioned && !allowCommissioned) || !bleCommandQueue) return;
+  if (strlen(INSTALLER_ACCESS_PIN) != 6 || strspn(INSTALLER_ACCESS_PIN, "0123456789") != 6) return;
   if (bleProvisioningActive) return;
 
   String deviceName = "ATEA-" + DEVICE_ID;
   if (!bleProvisioningInitialized) {
     BLEDevice::init(deviceName.c_str());
     BLEDevice::setMTU(512);
-    BLESecurity::setAuthenticationMode(true, false, true);
-    BLESecurity::setCapability(ESP_IO_CAP_NONE);
+    BLEDevice::setSecurityCallbacks(new ProvisioningSecurityCallbacks());
+    BLESecurity::setForceAuthentication(true);
+    BLESecurity::setAuthenticationMode(true, true, true);
+#if defined(CONFIG_BLUEDROID_ENABLED)
+    BLESecurity::setEncryptionLevel(ESP_BLE_SEC_ENCRYPT_MITM);
+#endif
+    BLESecurity::setCapability(ESP_IO_CAP_OUT);
     BLESecurity::setPassKey(true, atoi(INSTALLER_ACCESS_PIN));
     BLESecurity::setKeySize(16);
     BLESecurity::setInitEncryptionKey();
@@ -1292,16 +1330,18 @@ void startBleProvisioning(bool allowCommissioned) {
     BLEService* service = provisioningServer->createService(BLE_SERVICE_UUID);
     BLECharacteristic* command = service->createCharacteristic(
       BLE_COMMAND_UUID,
-      BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_WRITE_NR
+      BLECharacteristic::PROPERTY_WRITE | BLECharacteristic::PROPERTY_WRITE_NR |
+      BLECharacteristic::PROPERTY_WRITE_ENC | BLECharacteristic::PROPERTY_WRITE_AUTHEN
     );
-    command->setAccessPermissions(ESP_GATT_PERM_WRITE_ENCRYPTED);
+    command->setAccessPermissions(ESP_GATT_PERM_WRITE_ENC_MITM);
     command->setCallbacks(new ProvisioningCommandCallbacks());
 
     provisioningStatus = service->createCharacteristic(
       BLE_STATUS_UUID,
-      BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_NOTIFY
+      BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_NOTIFY |
+      BLECharacteristic::PROPERTY_READ_ENC | BLECharacteristic::PROPERTY_READ_AUTHEN
     );
-    provisioningStatus->setAccessPermissions(ESP_GATT_PERM_READ_ENCRYPTED);
+    provisioningStatus->setAccessPermissions(ESP_GATT_PERM_READ_ENC_MITM);
     service->start();
 
     BLEAdvertising* advertising = BLEDevice::getAdvertising();
@@ -1343,6 +1383,14 @@ void handleBleCommand(const String& message) {
   }
 
   const char* op = doc["op"] | "";
+  if (!bleProvisioningActive) return;
+  const bool statusOnly = strcmp(op, "status") == 0 || strcmp(op, "s") == 0;
+  const char* accessPin = doc["pin"] | "";
+  if (!statusOnly && (strlen(INSTALLER_ACCESS_PIN) != 6 || strlen(accessPin) != 6 ||
+      strcmp(accessPin, INSTALLER_ACCESS_PIN) != 0)) {
+    publishBleStatus("error", false, "Control box PIN required");
+    return;
+  }
   if (strcmp(op, "update") == 0) {
     const char* pin = doc["pin"] | "";
     if (strlen(INSTALLER_ACCESS_PIN) != 6 || strlen(pin) != 6 ||
@@ -1454,6 +1502,7 @@ void handleBleCommand(const String& message) {
   }
 
   if (strcmp(op, "blocks") == 0 || strcmp(op, "b") == 0) {
+    for (int i = 0; i < MAX_ZONES; ++i) stopZone(i);
     uint8_t zonesMask = doc["z"] | 0;
     sys.windSensorEnabled = doc["w"] | false;
     sys.rainSensorEnabled = doc["r"] | false;
@@ -1473,9 +1522,9 @@ void handleBleCommand(const String& message) {
   if (strcmp(op, "wifi") == 0 || strcmp(op, "w") == 0) {
     const char* ssid = doc["s"] | "";
     const char* password = doc["p"] | "";
-    const char* tenantId = doc["t"] | "t1";
-    const char* userId = doc["u"] | "u1";
-    const char* deviceId = doc["d"] | DEFAULT_DEVICE_ID;
+    const char* tenantId = doc["t"] | "";
+    const char* userId = doc["u"] | "";
+    const char* deviceId = doc["d"] | "";
 
     if (strlen(ssid) == 0 || strlen(ssid) > 32 || strlen(password) > 63) {
       publishBleStatus("wifi", false, "Invalid Wi-Fi name or password length");
@@ -1509,6 +1558,7 @@ void handleBleCommand(const String& message) {
     prefs.end();
     deviceCommissioned = true;
     publishBleStatus("handoff", true, "Commissioning complete");
+    stopBleProvisioning();
     return;
   }
 
@@ -1572,10 +1622,7 @@ void maintainWiFi(unsigned long now) {
     WiFi.begin(provisionedWifiSsid.c_str(), provisionedWifiPass.c_str());
   }
 
-  if (deviceCommissioned && !bleProvisioningActive && now - wifiDisconnectedSince >= WIFI_BLE_RECOVERY_MS) {
-    Serial.println("WiFi recovery timeout; reopening PIN-protected BLE commissioning");
-    startBleProvisioning(true);
-  }
+
 }
 
 void connectMQTT() {
@@ -1689,6 +1736,7 @@ void handleScheduleCommand(JsonDocument& doc) {
   ScheduleEntry& entry = schedules[id - 1];
   const char* action = doc["action"] | "";
   if (strcmp(action, "clear") == 0) {
+    if (entry.sceneId[0] == '\0') return;
     entry = ScheduleEntry{};
     saveSchedules();
     Serial.printf("  Schedule %d cleared\n", id);
@@ -1716,6 +1764,13 @@ void handleScheduleCommand(JsonDocument& doc) {
       Serial.println("  Schedule rejected: invalid time, days, or scene");
       return;
     }
+    const bool unchanged = entry.on == (doc["on"] | false) && entry.hour == hour &&
+      entry.minute == minute && entry.daysMask == daysMask && strcmp(entry.sceneId, sceneId) == 0 &&
+      entry.hasSceneSettings == hasSceneSettings && (!hasSceneSettings ||
+      (entry.angle == sceneAngle && entry.brightness == brightness && entry.heaterTarget == heaterTarget &&
+       entry.lightsOn == doc["lightsOn"].as<bool>() && entry.heaterOn == doc["heaterOn"].as<bool>() &&
+       entry.weather == doc["weather"].as<bool>()));
+    if (unchanged) return;
     entry.on = doc["on"] | false;
     entry.hour = hour;
     entry.minute = minute;
@@ -1875,24 +1930,41 @@ void performOTA(const char* url) {
 }
 
 // ── Utilities ──────────────────────────────────────────────────
-void windISR() {
-  const unsigned long pulses = sensors.windPulses;
-  sensors.windPulses = pulses + 1;
+void IRAM_ATTR windISR() {
+  portENTER_CRITICAL_ISR(&windMux);
+  ++sensors.windPulses;
+  portEXIT_CRITICAL_ISR(&windMux);
 }
 
 void prototypeMotorTimerCallback(TimerHandle_t) {
+  // Keep an independent hardware cutoff while loop() is busy with networking.
+  // All zone/NVS mutations remain on loop(); guard prevents a stale callback
+  // from disabling a newly started movement.
+  OtaMotorGuard guard;
+  if (!guard.locked || !PROTOTYPE_HBRIDGE) return;
   const int idx = prototypeTimerZone;
-  if (!PROTOTYPE_HBRIDGE || idx < 0 || idx >= MAX_ZONES) return;
-  if (prototypeTimerZone != idx || !zones[idx].moving) return;
+  if (idx < 0 || idx >= MAX_ZONES || !zones[idx].moving ||
+      millis() - zones[idx].moveStart < zones[idx].prototypeRunMs) return;
   ledcWriteChannel(BTS7960_RPWM_CHANNEL, 0);
   ledcWriteChannel(BTS7960_LPWM_CHANNEL, 0);
-  zones[idx].angleDeg = zones[idx].targetAngle;
-  zones[idx].isOpen = zones[idx].angleDeg > zones[idx].closeLimit + 1.0f;
-  zones[idx].moving = false;
-  zones[idx].direction = 0;
-  prototypeTimerZone = -1;
-  stateChanged = true;
-  Serial.printf("  Zone %d STOPPED by independent C6 safety timer\n", idx + 1);
+  motorStopRequested[idx].store(true);
+}
+
+void feedbackMotorTimerCallback(TimerHandle_t) {
+  // Independent output cutoff keeps feedback protection alive during a slow
+  // MQTT/NVS operation. Only loop() updates zone state and flash.
+  OtaMotorGuard guard;
+  if (!guard.locked || !MOTOR_FEEDBACK_ENABLED) return;
+  for (int idx = 0; idx < MAX_ZONES; ++idx) {
+    if (!zones[idx].moving) continue;
+    const float current = readFeedbackDeg(idx);
+    if ((zones[idx].targetAngle - current) * zones[idx].direction <= 3.0f ||
+        millis() - zones[idx].moveStart >= ACTUATOR_RUNTIME_MS) {
+      digitalWrite(RELAY_EXTEND[idx], LOW);
+      digitalWrite(RELAY_RETRACT[idx], LOW);
+      motorStopRequested[idx].store(true);
+    }
+  }
 }
 
 void initMotorOutputsSafe() {

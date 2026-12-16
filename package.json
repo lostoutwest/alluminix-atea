@@ -8,9 +8,11 @@
     "build": "rimraf dist && tsc -b && vite build --mode android",
     "build:master": "rimraf dist && tsc -b && vite build --mode android",
     "build:demo": "rimraf dist && tsc -b && vite build --mode demo",
-    "cap:sync:android": "npx.cmd cap sync android",
-    "cap:open:android": "npx.cmd cap open android",
+    "cap:sync:android": "npx cap sync android",
+    "cap:open:android": "npx cap open android",
     "lint": "oxlint",
+    "test": "node --test src/app/*.test.js src/features/**/*.test.js",
+    "test:rls": "node tests/rls.mjs",
     "preview": "vite preview"
   },
   "dependencies": {
@@ -35,6 +37,7 @@
   },
   "devDependencies": {
     "@capacitor/cli": "^8.4.2",
+    "@electric-sql/pglite": "0.6.3",
     "@types/node": "^24.13.2",
     "@types/react": "^19.2.17",
     "@types/react-dom": "^19.2.3",

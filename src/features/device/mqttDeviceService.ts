@@ -1,209 +1,117 @@
-import type { MqttClient } from "mqtt";
-import type {
-  DeviceCommand,
-  DeviceState,
-  DeviceStateListener,
-} from "./device.types";
+import type { MqttClient } from 'mqtt';
+import type { DeviceCommand, DeviceState, DeviceStateListener } from './device.types';
+import { requestMqttSession } from '../auth/supabaseAuthService';
+import { validateMqttSession } from './mqttSession.js';
 
-type MqttEnvironment = {
-  url?: string;
-  username?: string;
-  password?: string;
-  tenantId: string;
-  userId: string;
-  deviceId: string;
-};
-
-const readEnvironment = (): MqttEnvironment => ({
-  url: import.meta.env.VITE_MQTT_URL?.trim(),
-  username: import.meta.env.VITE_MQTT_USERNAME?.trim(),
-  password: import.meta.env.VITE_MQTT_PASSWORD,
-  tenantId: import.meta.env.VITE_MQTT_TENANT_ID?.trim() || "t1",
-  userId: import.meta.env.VITE_MQTT_USER_ID?.trim() || "u1",
-  deviceId: import.meta.env.VITE_MQTT_DEVICE_ID?.trim() || "HVN-00001",
-});
-
+type BrokerSession={url:string;username:string;password:string;tenantId:string;userId:string;deviceId:string;expiresAt:number};
 class MqttDeviceService {
-  private client: MqttClient | null = null;
-  private listeners = new Set<DeviceStateListener>();
-  private state: DeviceState = { connection: "unconfigured" };
-  private connectPromise: Promise<void> | null = null;
-  private deviceResponseTimeout: number | null = null;
+  private client:MqttClient|null=null;
+  private session:BrokerSession|null=null;
+  private listeners=new Set<DeviceStateListener>();
+  private state:DeviceState={connection:'unconfigured'};
+  private connectPromise:Promise<void>|null=null;
+  private retryTimer:ReturnType<typeof setTimeout>|undefined;
+  private responseTimer:ReturnType<typeof setTimeout>|undefined;
+  private epoch=0;
+  private selectedDeviceId:string|undefined;
 
-  subscribe(listener: DeviceStateListener) {
-    this.listeners.add(listener);
-    listener(this.state);
-    return () => this.listeners.delete(listener);
+  subscribe(listener:DeviceStateListener) {
+    this.listeners.add(listener);listener(this.state);
+    return ()=>this.listeners.delete(listener);
   }
-
+  async commissioningIdentity(deviceId:string) {
+    if(this.selectedDeviceId!==deviceId)await this.disconnect();
+    this.selectedDeviceId=deviceId;
+    const session=validateMqttSession(await requestMqttSession(deviceId)) as BrokerSession;
+    return {tenantId:session.tenantId,userId:session.userId,deviceId:session.deviceId};
+  }
   async connect() {
-    if (this.client?.connected || this.connectPromise) {
-      return this.connectPromise ?? Promise.resolve();
-    }
-
-    if (this.client) {
-      this.patchState({ connection: "connecting", connectionError: undefined });
-      this.client.reconnect();
-      return;
-    }
-
-    const environment = readEnvironment();
-    if (!environment.url) {
-      this.patchState({
-        connection: "unconfigured",
-        connectionError: "Set VITE_MQTT_URL to connect this app to a device.",
-      });
-      return;
-    }
-
-    if (import.meta.env.PROD && !environment.url.startsWith("wss://")) {
-      this.patchState({
-        connection: "error",
-        connectionError: "Production device connections require a wss:// MQTT URL.",
-      });
-      return;
-    }
-
-    this.patchState({ connection: "connecting", connectionError: undefined });
-    const mqtt = (await import("mqtt")).default;
-
-    this.connectPromise = new Promise<void>((resolve, reject) => {
-      const topicBase = `atea/${environment.tenantId}/${environment.userId}/${environment.deviceId}`;
-      const client = mqtt.connect(environment.url!, {
-        username: environment.username || undefined,
-        password: environment.password || undefined,
-        clientId: `atea-app-${environment.deviceId}-${crypto.randomUUID()}`,
-        clean: true,
-        connectTimeout: 10_000,
-        reconnectPeriod: 3_000,
-        keepalive: 30,
-      });
-
-      this.client = client;
-
-      const initialTimeout = window.setTimeout(() => {
-        if (!client.connected) {
-          const error = new Error("MQTT connection timed out.");
-          this.patchState({ connection: "error", connectionError: error.message });
-          this.connectPromise = null;
-          reject(error);
-        }
-      }, 12_000);
-
-      client.once("connect", () => {
-        window.clearTimeout(initialTimeout);
-        client.subscribe(
-          [`${topicBase}/state`, `${topicBase}/sensors`],
-          { qos: 1 },
-          (error) => {
-            this.connectPromise = null;
-            if (error) {
-              this.patchState({ connection: "error", connectionError: error.message });
-              reject(error);
-              return;
-            }
-
-            this.patchState({ connection: "connecting", connectionError: undefined });
-            client.publish(`${topicBase}/cmd`, JSON.stringify({ cmd: "ping" }), {
-              qos: 1,
-            });
-            this.deviceResponseTimeout = window.setTimeout(() => {
-              if (this.state.connection === "connecting") {
-                this.patchState({
-                  connection: "offline",
-                  connectionError: "Broker connected, but the ESP32 did not answer ping.",
-                });
-              }
-            }, 8_000);
-            resolve();
-          },
-        );
-      });
-
-      client.on("reconnect", () => this.patchState({ connection: "connecting" }));
-      client.on("offline", () => this.patchState({ connection: "offline" }));
-      client.on("close", () => {
-        if (this.state.connection !== "unconfigured") {
-          this.patchState({ connection: "offline" });
-        }
-      });
-      client.on("error", (error) => {
-        this.patchState({ connection: "error", connectionError: error.message });
-      });
-      client.on("message", (_topic, payload) => {
-        try {
-          const update = JSON.parse(payload.toString()) as Partial<DeviceState> & {
-            device?: string;
-            status?: string;
-          };
-          const { device, status, ...stateUpdate } = update;
-          const messageDeviceId = stateUpdate.deviceId ?? device;
-          if (messageDeviceId && messageDeviceId !== environment.deviceId) return;
-          if (this.deviceResponseTimeout !== null) {
-            window.clearTimeout(this.deviceResponseTimeout);
-            this.deviceResponseTimeout = null;
-          }
-          this.patchState({
-            ...stateUpdate,
-            deviceId: stateUpdate.deviceId ?? device ?? this.state.deviceId,
-            connection: status === "offline" ? "offline" : "online",
-            connectionError:
-              status === "offline" ? "The ESP32 disconnected from MQTT." : undefined,
-          });
-        } catch {
-          this.patchState({
-            connection: "error",
-            connectionError: "Received invalid JSON from the device.",
-          });
-        }
-      });
-    });
-
+    if(this.client?.connected)return;
+    if(this.connectPromise)return this.connectPromise;
+    const epoch=this.epoch;
+    this.patch({connection:'connecting',connectionError:undefined});
+    this.connectPromise=this.open(epoch).catch(error=>{
+      if(epoch===this.epoch)this.patch({connection:'error',connectionError:error.message});
+      throw error;
+    }).finally(()=>{if(epoch===this.epoch)this.connectPromise=null;});
     return this.connectPromise;
   }
-
-  async disconnect() {
-    const client = this.client;
-    this.client = null;
-    this.connectPromise = null;
-    if (this.deviceResponseTimeout !== null) {
-      window.clearTimeout(this.deviceResponseTimeout);
-      this.deviceResponseTimeout = null;
-    }
-
-    if (client) {
-      await new Promise<void>((resolve, reject) => {
-        client.end(false, {}, (error) => {
-          if (error) reject(error);
-          else resolve();
+  private async open(epoch:number) {
+    const session=validateMqttSession(await requestMqttSession(this.selectedDeviceId)) as BrokerSession;
+    if(epoch!==this.epoch)return;
+    const mqtt=(await import('mqtt')).default;
+    if(epoch!==this.epoch)return;
+    const base=`atea/${session.tenantId}/${session.userId}/${session.deviceId}`;
+    const client=mqtt.connect(session.url,{
+      username:session.username,password:session.password,
+      clientId:`atea-app-${crypto.randomUUID()}`,clean:true,
+      connectTimeout:10_000,reconnectPeriod:0,keepalive:30,
+    });
+    this.client=client;this.session=session;
+    const active=()=>epoch===this.epoch&&this.client===client;
+    await new Promise<void>((resolve,reject)=>{
+      let ready=false;
+      const timeout=setTimeout(()=>{reject(Error('MQTT connection timed out.'));client.end(true);},12_000);
+      client.once('connect',()=>{
+        client.subscribe([`${base}/state`,`${base}/sensors`],{qos:1},error=>{
+          clearTimeout(timeout);
+          if(error){reject(error);client.end(true);return;}
+          if(!active()){client.end(true);resolve();return;}
+          ready=true;
+          this.responseTimer=setTimeout(()=>{
+            if(active()&&this.state.connection==='connecting')this.patch({connection:'offline',connectionError:'Broker connected, but the ESP32 did not answer ping.'});
+          },8_000);
+          client.publish(`${base}/cmd`,JSON.stringify({cmd:'ping'}),{qos:1});
+          // Reauthorize membership and obtain a new short-lived token.
+          this.retryTimer=setTimeout(()=>{void this.renew();},Math.max(1000,(session.expiresAt-Date.now()/1000-15)*1000));
+          resolve();
         });
       });
-    }
-
-    this.patchState({ connection: "offline" });
-  }
-
-  async send(command: DeviceCommand) {
-    const client = this.client;
-    if (!client?.connected) {
-      throw new Error("The ESP32 is not connected.");
-    }
-
-    const environment = readEnvironment();
-    const topic = `atea/${environment.tenantId}/${environment.userId}/${environment.deviceId}/cmd`;
-
-    await new Promise<void>((resolve, reject) => {
-      client.publish(topic, JSON.stringify(command), { qos: 1 }, (error) => {
-        if (error) reject(error);
-        else resolve();
+      client.on('error',error=>{
+        if(active())this.patch({connection:'error',connectionError:error.message});
+        if(!ready){clearTimeout(timeout);reject(error);client.end(true);}
+      });
+      client.on('close',()=>{
+        clearTimeout(timeout);
+        if(!ready)reject(Error('MQTT connection closed.'));
+        if(!active())return;
+        this.client=null;this.session=null;
+        clearTimeout(this.responseTimer);clearTimeout(this.retryTimer);
+        this.patch({connection:'offline'});
+        this.retryTimer=setTimeout(()=>{void this.connect().catch(()=>undefined);},3000);
+      });
+      client.on('message',(topic,payload)=>{
+        if(!active()||![`${base}/state`,`${base}/sensors`].includes(topic))return;
+        try{
+          const update=JSON.parse(payload.toString());
+          const {device,status,...state}=update;
+          if((state.deviceId||device) && (state.deviceId||device)!==session.deviceId)return;
+          clearTimeout(this.responseTimer);
+          this.patch({...state,deviceId:session.deviceId,connection:status==='offline'?'offline':'online',connectionError:undefined});
+        }catch{this.patch({connection:'error',connectionError:'Received invalid JSON from the device.'});}
       });
     });
   }
-
-  private patchState(update: Partial<DeviceState>) {
-    this.state = { ...this.state, ...update };
-    this.listeners.forEach((listener) => listener(this.state));
+  private async renew() {await this.disconnect();await this.connect().catch(()=>undefined);}
+  async disconnect(forgetDevice=false) {
+    if(forgetDevice)this.selectedDeviceId=undefined;
+    this.epoch++;clearTimeout(this.retryTimer);clearTimeout(this.responseTimer);
+    const client=this.client;
+    this.client=null;this.session=null;this.connectPromise=null;
+    if(client)client.end(true);
+    this.state={connection:'offline'};this.listeners.forEach(listener=>listener(this.state));
+  }
+  async send(command:DeviceCommand) {
+    const client=this.client,session=this.session;
+    if(!client?.connected||!session||session.expiresAt<=Date.now()/1000)
+      throw Error('Connect to an authorized roof controller first.');
+    const topic=`atea/${session.tenantId}/${session.userId}/${session.deviceId}/cmd`;
+    await new Promise<void>((resolve,reject)=>{
+      client.publish(topic,JSON.stringify(command),{qos:1},error=>error?reject(error):resolve());
+    });
+  }
+  private patch(update:Partial<DeviceState>) {
+    this.state={...this.state,...update};this.listeners.forEach(listener=>listener(this.state));
   }
 }
-
-export const mqttDeviceService = new MqttDeviceService();
+export const mqttDeviceService=new MqttDeviceService();

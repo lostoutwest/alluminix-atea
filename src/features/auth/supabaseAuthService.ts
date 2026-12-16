@@ -87,7 +87,7 @@ export async function loadProfile(user: User): Promise<AteaProfile> {
   if (error?.code === "PGRST116") {
     const { data: created, error: createError } = await client
       .from("profiles")
-      .insert({ id: user.id, name: user.user_metadata?.display_name || user.email?.split("@")[0] || "Homeowner", role: "homeowner", approved: true })
+      .insert({ id: user.id, name: user.user_metadata?.display_name || user.email?.split("@")[0] || "Homeowner", role: "homeowner", approved: false })
       .select("id,name,role,tenant_id,approved")
       .single();
     if (createError) throw new Error("Your account is registered, but its Atea access profile is not ready yet.");
@@ -169,4 +169,10 @@ export function onAuthStateChange(callback: (user: User | null) => void) {
   if (!supabase) return () => undefined;
   const { data } = supabase.auth.onAuthStateChange((_event, session) => callback(session?.user ?? null));
   return () => data.subscription.unsubscribe();
+}
+
+export async function requestMqttSession(deviceId?: string) {
+  const { data, error } = await requireClient().functions.invoke('mqtt-session', { body: { deviceId } });
+  if (error) throw new Error('Unable to authorize this controller. Sign in with an approved account and check its membership.');
+  return data;
 }

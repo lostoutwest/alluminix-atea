@@ -1,10 +1,11 @@
+import { createScheduleSynchronizer } from "./scheduleSync.js";
 // ═══════════════════════════════════════════════════════════
 //  ATEA AUTOMATION  ·  Complete Platform
 //  Login → Tenant Splash → Homeowner App
 //  PIN → Installer Commissioning Tool
 // ═══════════════════════════════════════════════════════════
 
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import FirmwareUpdatePanel from './FirmwareUpdatePanel.jsx';
 import { App as CapacitorApp } from '@capacitor/app';
 import { controlTick, cancelControlTick } from './controlHaptics.js';
@@ -120,8 +121,7 @@ function useWeather() {
         setW({location:"Auckland",temp:c.temperature_2m,rain:c.precipitation>0.1||c.weather_code>=51,wind:c.wind_speed_10m,condition:cond,loaded:true});
       }catch{setW(p=>({...p,loaded:true}));}
     })();
-    const iv=setInterval(()=>setW(p=>({...p,wind:Math.max(0,p.wind+(Math.random()-.5)*1.2)})),9000);
-    return()=>clearInterval(iv);
+    // Forecast data is display-only; physical safety stays on the controller.
   },[]);
   return w;
 }
@@ -144,17 +144,18 @@ export default function App() {
   const [userName,setUN]   = useState(HOME_SHOW_DEMO ? "Home Show Guest" : "Sarah");
   const [authError,setAuthError] = useState("");
   const guestActive=useRef(false);
-  const enterGuest=()=>{guestActive.current=true;setAuthError("");setTenant(TENANTS.demo);setUN("Home Show Guest");setPhase("showcase");};
-  const leaveGuest=()=>{guestActive.current=false;setPhase("login");};
+  const enterGuest=()=>{void mqttDeviceService.disconnect(true);guestActive.current=true;setAuthError("");setTenant(TENANTS.demo);setUN("Home Show Guest");setPhase("showcase");};
+  const leaveGuest=()=>{void mqttDeviceService.disconnect(true);guestActive.current=false;setPhase("login");};
 
   const handleLogin = (result, legacyName) => {
     const profile = typeof result === "object" ? result.profile : null;
     const tenantKey = profile?.tenantId === "t1" ? "skyshade" : "demo";
     const name = profile?.name || legacyName || "Homeowner";
+    void mqttDeviceService.disconnect(true);
     setAuthError("");
     setTenant(TENANTS[tenantKey]||TENANTS.demo);
     setUN(name);
-    setPhase(profile?.role === "installer" ? "installer" : "splash");
+    setPhase(profile?.approved && ["installer","admin"].includes(profile?.role) ? "installer-gate" : "splash");
   };
 
   useEffect(()=>{
@@ -163,7 +164,7 @@ export default function App() {
     let active=true;
     const hydrate=async(user)=>{
       if(guestActive.current)return;
-      if(!user){if(active){setPhase("login");setAuthError("");}return;}
+      if(!user){void mqttDeviceService.disconnect(true);if(active){setPhase("login");setAuthError("");}return;}
       try{const profile=await loadProfile(user);if(active&&!guestActive.current)handleLogin({profile});}
       catch(error){if(active&&!guestActive.current){setAuthError(error instanceof Error?error.message:"Account profile is not ready yet.");setPhase("login");}}
     };
@@ -187,10 +188,11 @@ export default function App() {
     }
   },[phase]);
 
+  if(phase==="installer-gate") return <LoginScreen installerGate onLogin={handleLogin} onInstaller={()=>setPhase("installer")} onHomeShow={enterGuest}/>;
   if(phase==="login")     return <LoginScreen onLogin={handleLogin} onInstaller={()=>setPhase("installer")} onHomeShow={enterGuest} authError={authError}/>;
   if(phase==="splash")    return <SplashScreen onComplete={()=>setPhase("app")}/>;
-  if(phase==="app")       return <HomeownerApp tenant={tenant} userName={userName} onLogout={()=>{void signOut();setPhase("login")}} onInstaller={()=>setPhase("installer")}/>;
-  if(phase==="showcase")  return <HomeownerApp tenant={tenant} userName="Guest" onLogout={leaveGuest} onInstaller={()=>setPhase("installer")}/>;
+  if(phase==="app")       return <HomeownerApp tenant={tenant} userName={userName} onLogout={()=>{void mqttDeviceService.disconnect(true);void signOut();setPhase("login")}} onInstaller={()=>setPhase("installer-gate")}/>;
+  if(phase==="showcase")  return <HomeownerApp demoOnly tenant={tenant} userName="Guest" onLogout={leaveGuest} onInstaller={()=>setPhase("installer-gate")}/>;
   if(phase==="installer") return <InstallerApp onBack={()=>setPhase("login")}/>;
   return null;
 }
@@ -198,18 +200,17 @@ export default function App() {
 // ═══════════════════════════════════════════════════════════
 //  LOGIN SCREEN — Atea Automation branding
 // ═══════════════════════════════════════════════════════════
-function LoginScreen({onLogin, onInstaller, onHomeShow, authError=""}) {
+function LoginScreen({onLogin, onInstaller, onHomeShow, authError="", installerGate=false}) {
   const [email,setEmail] = useState("");
   const [pass,setPass] = useState("");
   const [name,setName] = useState("");
   const [mode,setMode] = useState("signin");
   const [remember,setRemember] = useState(true);
   const [showPass,setShowPass] = useState(false);
-  const [showInstallerGate,setShowInstallerGate] = useState(false);
+  const [showInstallerGate,setShowInstallerGate] = useState(installerGate);
   const [installerAccessPin,setInstallerAccessPin] = useState("");
   const [loading,setLoading]= useState(false);
   const [err,setErr] = useState("");
-  const installerAccessPinRequired=import.meta.env.VITE_INSTALLER_ACCESS_PIN;
 
   const DEMO_ACCOUNTS = [
     {email:"sarah@home.com",    pass:"demo", tenant:"skyshade", name:"Sarah"},
@@ -246,15 +247,8 @@ function LoginScreen({onLogin, onInstaller, onHomeShow, authError=""}) {
       if(!submittedEmail||!submittedPass){
         setErr("Enter your email and password."); setLoading(false); return;
       }
-      if(submittedEmail.length<2){
-        setErr("Enter your email address or username."); setLoading(false); return;
-      }
-      const emailName=submittedEmail.split("@")[0]
-        .split(/[._-]+/)
-        .filter(Boolean)
-        .map(part=>part.charAt(0).toUpperCase()+part.slice(1))
-        .join(" ")||"Homeowner";
-      onLogin(acct?.tenant||"demo",acct?.name||emailName);
+      if(!acct){setErr("Incorrect demo email or password.");setLoading(false);return;}
+      onLogin(acct.tenant,acct.name);
     },350);
   };
 
@@ -270,8 +264,8 @@ function LoginScreen({onLogin, onInstaller, onHomeShow, authError=""}) {
     try{await sendPasswordReset(email.trim().toLowerCase());setErr("Password reset email sent.");}catch(error){setErr(error instanceof Error?error.message:"Could not send password reset email.");}
   };
   const unlockInstaller=(pin=installerAccessPin)=>{
-    if(!installerAccessPinRequired){setErr("Installer access PIN is not configured for this build.");return;}
-    if(pin!==installerAccessPinRequired){setErr("Incorrect installer access PIN.");setInstallerAccessPin("");return;}
+    if(!/^\d{6}$/.test(pin)){setErr("Enter the six-digit PIN on the control box label.");return;}
+    bleProvisioningService.setInstallerPin(pin);
     setErr("");
     setInstallerAccessPin("");
     onInstaller();
@@ -423,7 +417,7 @@ function SplashScreen({onComplete}) {
 // ═══════════════════════════════════════════════════════════
 //  HOMEOWNER APP
 // ═══════════════════════════════════════════════════════════
-function HomeownerApp({tenant, userName, onLogout, onInstaller, initialShowcase=false}) {
+function HomeownerApp({tenant, userName, onLogout, onInstaller, initialShowcase=false, demoOnly=false}) {
   const [screen,setScreen]       = useState("home");
   const [selectedZoneIndex,setZone] = useState(0);
   const [angle,setAngle]         = useState(0);
@@ -450,7 +444,7 @@ function HomeownerApp({tenant, userName, onLogout, onInstaller, initialShowcase=
   const [audioDuration,setAudioDuration] = useState(0);
   const [deviceState,setDeviceState] = useState({connection:"unconfigured"});
   const zoneConfiguration=useZoneConfiguration();
-  const availableZones=enabledZoneOptions(zoneConfiguration);
+  const availableZones=useMemo(()=>enabledZoneOptions(zoneConfiguration),[zoneConfiguration]);
   const zone=availableZones.some(item=>item.index===selectedZoneIndex)?selectedZoneIndex:(availableZones[0]?.index??0);
   const locked=lockRequested&&availableZones.length>1;
   const [sceneSettings,setSceneSettings]=useState(loadSceneSettings);
@@ -471,45 +465,54 @@ function HomeownerApp({tenant, userName, onLogout, onInstaller, initialShowcase=
   const audioUrlRef = useRef("");
   const moveTimerRef = useRef(null);
 
-  const notify = useCallback((msg)=>{setToast(msg);setTimeout(()=>setToast(null),2600);},[]);
+  const toastTimerRef=useRef(null);
+  useEffect(()=>()=>clearTimeout(toastTimerRef.current),[]);
+  const notify = useCallback((msg)=>{clearTimeout(toastTimerRef.current);setToast(msg);toastTimerRef.current=setTimeout(()=>setToast(null),2600);},[]);
 
   const sendDeviceCommand = useCallback((command)=>{
     void mqttDeviceService.send(command).catch((error)=>notify(error.message));
   },[notify]);
 
+  const scheduleSyncRef=useRef(null);
+  if(!scheduleSyncRef.current)scheduleSyncRef.current=createScheduleSynchronizer(command=>mqttDeviceService.send(command));
   const syncSchedules=useCallback(async(items)=>{
-    try{
-      for(let id=1;id<=8;id++)await mqttDeviceService.send({cmd:"schedule",action:"clear",id});
-      for(const [index,item] of items.slice(0,8).entries()){
-        const [hour,minute]=String(item.time||"00:00").split(":").map(Number);
-        const daysMask=(item.days||[]).reduce((mask,day)=>mask|(1<<day),0);
-        const sceneDefinition=SCENES.find(scene=>scene.id===item.sceneId)||SCENES[0];
-        const scene={...defaultSceneSettings(sceneDefinition),...(sceneSettings[sceneDefinition.id]||{})};
-        await mqttDeviceService.send({
-          cmd:"schedule",action:"set",id:index+1,on:Boolean(item.on),hour,minute,daysMask,sceneId:sceneDefinition.id,
-          angle:scene.angle,lightsOn:scene.lightsOn,brightness:Math.round((scene.lightsOn?scene.brightness:0)*2.55),
-          heaterOn:scene.heaterOn,heaterTarget:scene.heaterTemp,weather:scene.weather,
-        });
-      }
-    }catch(error){notify(error instanceof Error?error.message:"Could not sync schedules to the controller");}
+    const commands=Array.from({length:8},(_,index)=>{
+      const item=items[index];
+      if(!item)return {cmd:"schedule",action:"clear",id:index+1};
+      const [hour,minute]=String(item.time||"00:00").split(":").map(Number);
+      const daysMask=(item.days||[]).reduce((mask,day)=>mask|(1<<day),0);
+      const sceneDefinition=SCENES.find(scene=>scene.id===item.sceneId)||SCENES[0];
+      const scene={...defaultSceneSettings(sceneDefinition),...(sceneSettings[sceneDefinition.id]||{})};
+      return {
+        cmd:"schedule",action:"set",id:index+1,on:Boolean(item.on),hour,minute,daysMask,sceneId:sceneDefinition.id,
+        angle:scene.angle,lightsOn:scene.lightsOn,brightness:Math.round((scene.lightsOn?scene.brightness:0)*2.55),
+        heaterOn:scene.heaterOn,heaterTarget:scene.heaterTemp,weather:scene.weather,
+      };
+    });
+    try{await scheduleSyncRef.current.sync(commands);}
+    catch(error){notify(error instanceof Error?error.message:"Could not sync schedules to the controller");}
   },[notify,sceneSettings]);
 
   const retryDevice=useCallback(async()=>{
+    if(demoOnly){notify("Guest mode is a demonstration");return;}
     try{
       await mqttDeviceService.disconnect();
       await mqttDeviceService.connect();
       notify("Checking the ESP32 connection");
     }catch(error){notify(error instanceof Error?error.message:"Unable to reconnect");}
-  },[notify]);
+  },[notify,demoOnly]);
 
   useEffect(()=>{
+    if(demoOnly)return;
     const unsubscribe=mqttDeviceService.subscribe(setDeviceState);
     void mqttDeviceService.connect().catch((error)=>notify(error.message));
     return unsubscribe;
-  },[notify]);
+  },[notify,demoOnly]);
 
   useEffect(()=>{
-    if(deviceState.connection==="online")syncSchedules(schedules);
+    if(deviceState.connection!=="online"){scheduleSyncRef.current.reset();return;}
+    const timer=setTimeout(()=>void syncSchedules(schedules),600);
+    return ()=>clearTimeout(timer);
   },[deviceState.connection,syncSchedules,schedules]);
 
   useEffect(()=>{
@@ -525,7 +528,7 @@ function HomeownerApp({tenant, userName, onLogout, onInstaller, initialShowcase=
     if(typeof deviceState.zonesLocked==="boolean")setLocked(deviceState.zonesLocked);
     if(typeof deviceState.autoCloseRain==="boolean")setWA(deviceState.autoCloseRain);
     if(deviceState.activeScene)setAS(deviceState.activeScene);
-  },[deviceState,locked,zone]);
+  },[deviceState,locked,zone,availableZones]);
 
   const animateTo = useCallback((target,sendCommand=true)=>{
     if(!availableZones.length){notify("Enable a roof zone in Installer Mode first");return;}
@@ -641,10 +644,7 @@ function HomeownerApp({tenant, userName, onLogout, onInstaller, initialShowcase=
   const liveWeather={...weather,rain:deviceState.rain??weather.rain,wind:deviceState.wind??weather.wind};
   const safetyRain=weatherAuto&&liveWeather.rain;
   const safetyWind=weatherAuto&&liveWeather.wind>40;
-  useEffect(()=>{
-    if(safetyRain&&!safetyWind){animateTo(0);notify("Rain detected · closing automatically");}
-    if(safetyWind){animateTo(70);notify("Wind protection · adjusting position");}
-  },[safetyRain,safetyWind,animateTo,notify]);
+  // Weather warnings are visual only. ESP32 sensor safety owns automatic motion.
 
   const svc = SERVICES.find(s=>s.id===svcId);
   const pct = Math.round((angle/160)*100);
@@ -695,7 +695,7 @@ function HomeownerApp({tenant, userName, onLogout, onInstaller, initialShowcase=
       {/* Safety ribbon */}
       {(safetyRain||safetyWind)&&(
         <div style={{background:"rgba(196,168,122,0.07)",borderBottom:`1px solid ${C.border}`,padding:"7px 20px",display:"flex",justifyContent:"space-between"}}>
-          <span style={{fontSize:11,color:C.bronzeDim,letterSpacing:0.5}}>{safetyRain?"◈  Rain · closing automatically":"◈  Wind protection active"}</span>
+          <span style={{fontSize:11,color:C.bronzeDim,letterSpacing:0.5}}>{safetyRain?"◈  Rain conditions · check controller status":"◈  High wind · check controller status"}</span>
           <span style={{fontSize:10,color:C.textDim}}>Auto</span>
         </div>
       )}
@@ -1312,7 +1312,9 @@ function InstallerApp({onBack}) {
   const [deviceState,setDeviceState]=useState({connection:"unconfigured"});
   const [bleState,setBleState]=useState({status:"idle"});
   const [rememberedDevice,setRememberedDevice]=useState(()=>bleProvisioningService.getRememberedDevice());
-  const notify=useCallback((m)=>{setToast(m);setTimeout(()=>setToast(null),2800);},[]);
+  const toastTimerRef=useRef(null);
+  useEffect(()=>()=>clearTimeout(toastTimerRef.current),[]);
+  const notify=useCallback((m)=>{clearTimeout(toastTimerRef.current);setToast(m);toastTimerRef.current=setTimeout(()=>setToast(null),2800);},[]);
   useEffect(()=>{
     const unsubscribe=mqttDeviceService.subscribe(setDeviceState);
     void mqttDeviceService.connect().catch(()=>{});
@@ -1343,9 +1345,7 @@ function InstallerApp({onBack}) {
     catch(error){notify(error instanceof Error?error.message:"Bluetooth scan failed");}
   };
   const sendInstallerCommand=(command)=>void (
-    bleConnected
-      ? bleProvisioningService.sendInstallerTest(command)
-      : mqttDeviceService.send(command)
+    bleProvisioningService.sendInstallerTest(command)
   ).catch((error)=>notify(error instanceof Error?error.message:"Installer test command failed"));
   const bleStageOrder=["scanning","selected","connecting","verifying"];
   const visibleBleStage=bleState.status==="error"?bleState.failedStage:bleState.status;
@@ -1396,7 +1396,7 @@ function InstallerApp({onBack}) {
 
   const STEPS=["Connect","Zones","Safety","Travel Test","WiFi","Signoff"];
   const canNext=()=>{if(step===0)return bleConnected;if(step===4)return wifiOk;return true;};
-  const enabled=zones.filter(z=>z.on);
+  const enabled=zones.map((z,index)=>({...z,index})).filter(z=>z.on);
   const stopCommissioningMotion=()=>{
     const zoneNumbers=zones.flatMap((zone,index)=>zone.on?[index+1]:[]);
     if(!zoneNumbers.length){notify("No enabled roof zones");return;}
@@ -1430,7 +1430,7 @@ function InstallerApp({onBack}) {
     setCalibration(current=>({...current,[index]:{...current[index],approved:true}}));
     notify(`${zoneLabel(zones[index],index)} calibration approved`);
   };
-  const leaveInstaller=()=>onBack();
+  const leaveInstaller=()=>{bleProvisioningService.setInstallerPin("");void bleProvisioningService.disconnect();onBack();};
   const changeInstallerDevice=async()=>{
     setProvisioningBusy(true);
     try{
@@ -1455,7 +1455,10 @@ function InstallerApp({onBack}) {
   const provisionWifi=async()=>{
     setProvisioningBusy(true);
     try{
-      const result=await bleProvisioningService.provisionWiFi({ssid:wifiName.trim(),password:wifiPassword,tenantId:import.meta.env.VITE_MQTT_TENANT_ID?.trim()||"t1",userId:import.meta.env.VITE_MQTT_USER_ID?.trim()||"u1",deviceId:import.meta.env.VITE_MQTT_DEVICE_ID?.trim()||"HVN-00001"});
+      const deviceId=bleState.lastMessage?.deviceId;
+      if(!deviceId)throw new Error("Connect to the control box before commissioning Wi-Fi.");
+      const identity=await mqttDeviceService.commissioningIdentity(deviceId);
+      const result=await bleProvisioningService.provisionWiFi({ssid:wifiName.trim(),password:wifiPassword,...identity});
       setWifiPassword("");
       notify(result.message);
       window.setTimeout(()=>void mqttDeviceService.connect().catch(()=>{}),9000);
@@ -1505,6 +1508,7 @@ function InstallerApp({onBack}) {
         {step===0&&(
           <div style={{animation:"fadeUp 0.3s ease"}}>
             <IH title="Connect to Device" sub="Unlock commissioning, then select the nearby ATEA control box"/>
+            <label>Control box PIN<input type="password" inputMode="numeric" maxLength={6} autoComplete="off" onChange={event=>bleProvisioningService.setInstallerPin(event.target.value)} style={iSty}/></label>
             <div style={{display:"flex",flexDirection:"column",alignItems:"center",padding:"24px 0"}}>
               <div style={{width:90,height:90,borderRadius:"50%",background:bleConnected?"#22c55e14":bleState.status==="error"?"#ef444414":bleBusy?"#0ea5e914":"#1a1917",border:`2px solid ${bleConnected?"#22c55e":bleState.status==="error"?"#ef4444":bleBusy?"#0ea5e9":"#2a2826"}`,display:"flex",alignItems:"center",justifyContent:"center",boxShadow:bleConnected?"0 0 30px #22c55e33":bleBusy?"0 0 30px #0ea5e933":"none",animation:bleBusy?"pulse 1s infinite":"none",transition:"all 0.5s"}}><IconBluetooth size={42} stroke={1.5} color={bleConnected?"#22c55e":bleState.status==="error"?"#f87171":bleBusy?"#0ea5e9":C.textDim}/></div>
               <div style={{color:bleConnected?"#22c55e":bleState.status==="error"?"#f87171":bleBusy?"#0ea5e9":C.textDim,fontSize:12,marginTop:14,fontWeight:400,textAlign:"center"}}>{bleCopy.title}</div>
@@ -1624,7 +1628,8 @@ function InstallerApp({onBack}) {
               <div><div style={{color:C.text,fontSize:13}}>Lighting test</div><div style={{color:C.textDim,fontSize:10,marginTop:3}}>Verify both 24 V PWM dimmers before Wi-Fi setup</div></div>
               <button onClick={()=>{const next=!lightTestOn;setLightTestOn(next);sendInstallerCommand({cmd:"led",on:next,brightness:153,r:255,g:190,b:120});notify(next?"Lights on":"Lights off");}} style={{background:lightTestOn?"#c4a87a22":"#111110",border:`1px solid ${lightTestOn?"#c4a87a66":"#2a2826"}`,borderRadius:20,padding:"9px 14px",color:lightTestOn?C.bronze:C.textDim,fontSize:10,fontFamily:"inherit"}}>{lightTestOn?"ON":"OFF"}</button>
             </div>
-            {enabled.map((z,i)=>{
+            {enabled.map((z)=>{
+              const i=z.index;
               const result=calibration[i];
               return(
                 <div key={i} style={{background:"#1a1917",border:`1px solid ${result?.approved?"#22c55e33":"#2a2826"}`,borderRadius:14,padding:"14px 16px",marginBottom:8}}>
