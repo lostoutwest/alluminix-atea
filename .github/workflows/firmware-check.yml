@@ -15,16 +15,23 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install platformio==6.2.0
+      - run: python -m pip install platformio==6.2.0 cryptography
       - name: Host behavior checks
         run: |
+          python firmware/test/test_timing.py
+          python firmware/test/test_motor_safety.py
           python firmware/test/test_wall_controls.py
           python firmware/test/test_ota.py
       - name: Compile with example credentials only
         run: |
           cp firmware/include/secrets.device.example.h firmware/include/secrets.device.h
-          python -m platformio run -d firmware -e esp32c6_nano_hbridge
-          python firmware/scripts/package_ota.py
+          python -m platformio run -d firmware -e esp32c6_nano_hbridge -e esp32s3_full
+          python firmware/test/test_ble_authorization.py
+          python firmware/test/test_schedule_persistence.py
+          python firmware/test/test_ota_signature.py
+          # Ephemeral test signer; this key is never used by deployed controllers.
+          openssl ecparam -name prime256v1 -genkey -noout -out "$RUNNER_TEMP/ota-test.pem"
+          ATEA_OTA_SIGNING_KEY="$RUNNER_TEMP/ota-test.pem" python firmware/scripts/package_ota.py
       - name: Report bootloader rollback configuration
         run: |
           python - <<'PY'

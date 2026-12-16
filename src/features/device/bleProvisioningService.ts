@@ -77,6 +77,9 @@ type StateListener = (state: BleProvisioningState) => void;
 class BleProvisioningService {
   private readonly rememberedDeviceKey = "atea.installer.ble-device";
   private initialized = false;
+  private installerPin = "";
+
+  setInstallerPin(pin: string) { this.installerPin = pin; }
   private discoveredDevices = new Map<string, BleDevice>();
   private state: BleProvisioningState = { status: "idle" };
   private listeners = new Set<StateListener>();
@@ -334,7 +337,7 @@ class BleProvisioningService {
         device.deviceId,
         SERVICE_UUID,
         COMMAND_UUID,
-        textToDataView(JSON.stringify(payload)),
+        textToDataView(JSON.stringify({ ...payload, pin: this.installerPin || payload.pin })),
       );
     } catch (error) {
       const waiter = this.waiters.get(expectedType);
