@@ -1,5 +1,11 @@
 # Atea Automation
 
+## Selected controller
+
+ATEA app and firmware: ESP32-C6 Nano. Default firmware environment esp32c6_nano_hbridge; generic esp32-c6-devkitc-1 build variant with explicit GPIO assignments. The 16 MB flash setting must be verified on the actual device before flashing. XIAO profiles are older alternatives, not the selected Nano carrier.
+
+Hardware allocation: L200 → NodeMCU-32S; ATEA → ESP32-C6 Nano. Apps are project-specific; neither board nor APK is interchangeable with the other project. Verify chip identity and wiring before writing firmware.
+
 This repository has two maintained build variants only:
 
 - MASTER: the current complete Atea app and firmware.
@@ -9,7 +15,7 @@ Old APKs, zips, alternate board experiments, and direction-test firmware are not
 
 ## Current Hardware
 
-- Board: Seeed Studio XIAO ESP32-C6.
+- Selected board: ESP32-C6 Nano. See firmware/platformio.ini and the CONFIG_IDF_TARGET_ESP32C6 GPIO map in firmware/src/main.ino; legacy XIAO/S3 references do not define the selected carrier.
 - Firmware project: `firmware/src/main.ino`.
 - PlatformIO default environment: `esp32c6_nano_hbridge`.
 - Driver: BTS7960-style H-bridge with separate RPWM/LPWM inputs.
