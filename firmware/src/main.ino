@@ -1,7 +1,7 @@
 /*
  ╔══════════════════════════════════════════════════════════════════╗
  ║  ATEA AUTOMATION  ·  ESP32 Control Box Firmware  v1.0           ║
- ║  Hardware: ESP32-S3 DevKit (or ESP32 DevKit v4)                 ║
+ ║  Hardware: ESP32-C6 Nano (selected controller)                 ║
  ╠══════════════════════════════════════════════════════════════════╣
  ║  SUPPORTED HARDWARE                                             ║
  ║  ─ LINAK LA25 actuators (up to 4 zones)                        ║
@@ -13,7 +13,7 @@
  ╚══════════════════════════════════════════════════════════════════╝
 
  ══════════════════════════════════════════════════════════════════
-  WIRING GUIDE
+  LEGACY WIRING REFERENCE — NOT THE SELECTED C6 NANO PIN MAP
  ══════════════════════════════════════════════════════════════════
 
   LINAK LA25 ACTUATOR (repeat per zone, up to 4)
@@ -101,6 +101,7 @@
 #include <BLEServer.h>
 #include <BLEUtils.h>
 #include <BLESecurity.h>
+#include "BoardTarget.h"
 #include "secrets.device.h"
 
 // ── DEVICE IDENTITY ────────────────────────────────────────────
